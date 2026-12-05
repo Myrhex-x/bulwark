@@ -5,7 +5,7 @@
 > Python is Bulwark's reference implementation, and this package is verified
 > against it rather than assumed to match. `python3 tools/conformance.py` runs
 > the identical corpus bytes through all three implementations and diffs every
-> verdict, score, risk bucket and fired signature id across 1,084 cases. They
+> verdict, score, risk bucket and fired signature id across 1,093 cases. They
 > agree on all of them, and CI keeps it that way.
 >
 > The signature database is generated from the Python one by

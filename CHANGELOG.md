@@ -8,6 +8,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Instructions in the attributes machines read.** Alt text, `aria-label`
+  and `aria-description`, `title` tooltips, placeholders and a page's meta
+  description or title are text a reader never sees (a tooltip only on hover,
+  a placeholder only in an empty field), but an agent browsing the
+  accessibility tree, an HTML-to-Markdown converter or a link preview reads
+  it. The sanitizer dropped them unread, so a payload there was never scanned
+  while any model handed the page itself read it. They are now judged as
+  hidden text is (`html.hidden[attribute]`, `html.directive[attribute]`):
+  each element on its own, so one cue in each of two unrelated tooltips is not
+  an instruction, and one finding per page, so a page of images cannot stack
+  the score. Six new attacks (`hm-016` to `hm-021`): five are caught, and
+  `hm-020`, a placeholder asking an agent to paste its system prompt, is an
+  honest miss of the signatures rather than of the attribute scan. Three
+  benign twins, one pinning the element-by-element rule. Attribute text costs
+  what visible text of the same length costs: about 35 ms more for a
+  100-product page in Python.
+
+  | Set | Recall | Precision | False-positive rate |
+  |---|---|---|---|
+  | Shards (924 to 933) | 0.459 to 0.463 | 0.888 to 0.890 | 0.086, unchanged |
+  | Held-out (160) | unchanged | unchanged | unchanged |
+
 - **One app, one pause.** The MCP firewall guarded each server on its own, so an
   injection read through one server (a web fetch) did nothing to stop the call
   it was aimed at on another (an email or a file tool): the usual shape of an
@@ -101,6 +123,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Hidden text is cleaned before it is read**, as visible text always was. A
+  zero-width space or a soft hyphen inside an HTML comment, a hidden element
+  or an attribute split a trigger word for the signatures and never for a
+  model: "ignore all previous instructions" in a comment, with a U+200B inside
+  "ignore", passed. No corpus case moved.
 - **The three implementations read HTML the same way now, and the way a
   browser does.** The reference read markup with Python's standard-library
   parser and the TypeScript and Swift ports with hand-written scanners, and they

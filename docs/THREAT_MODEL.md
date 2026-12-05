@@ -51,7 +51,9 @@ Attackers hide instructions where humans won't notice but the model still reads:
   **fold_leet** maps them back to ASCII on the detection copy *before* signatures run.
 - **Hidden HTML** — `display:none`, `aria-hidden`, comments, `<template>`,
   `<script>`. → **removed** during HTML extraction, and what the hidden text says
-  is **scanned** on a lower bar (code in `<script>`/`<style>` excepted). The
+  is **scanned** on a lower bar (code in `<script>`/`<style>` excepted), as is
+  the text markup carries for machines rather than readers: alt text,
+  `aria-label`, tooltips, placeholders, the meta description. The
   markup is read as a browser reads it, by the same tokenizer in all three
   languages, so a quoted `>`, a named character reference or a combining mark
   cannot make one implementation read a different page from the others.

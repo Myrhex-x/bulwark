@@ -30,7 +30,8 @@ const WS = "\t\n\f\r ";
 
 const isWs = (c: string): boolean => c !== "" && WS.includes(c);
 const isAlpha = (c: string): boolean => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
-const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+/** Lower-case A-Z only, as HTML does for names: the same in every language. */
+export const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 
 /**
  * Read a tag's attributes from `s[j]` to its `>`. Returns the index after the

@@ -8,7 +8,7 @@
 // detect.ts imports from this module too. Neither uses the other while the
 // modules load, only inside functions, so the cycle is harmless.
 import { matchSignatures } from "./detect.js";
-import { tokenize, type Attrs } from "./htmltok.js";
+import { asciiLower, tokenize, type Attrs } from "./htmltok.js";
 import type { Finding, SanitizeResult } from "./types.js";
 
 const ZERO_WIDTH = new Set([
@@ -201,49 +201,114 @@ function hiddenFindings(hidden: [string, string][]): Finding[] {
   const findings: Finding[] = [];
   for (const [where, texts] of grouped) {
     // in order of first appearance
-    const text = texts.join(" ");
-    let matches = matchSignatures(text);
-    if (matches.length === 0) matches = matchSignatures(foldDetection(text));
-    const place = HIDING_PLACES[where] ?? `a <${where}> element`;
-    if (matches.length === 0) {
-      const folded = foldDetection(text);
-      const cues: [string, RegExpExecArray][] = [];
-      for (const [name, rx] of HIDDEN_DIRECTIVES) {
-        const found = rx.exec(text) ?? rx.exec(folded);
-        if (found) cues.push([name, found]);
-      }
-      if (cues.length) {
-        const found = cues[0]![1];
-        const strong = cues.length >= 2;
-        // Python slices by code point; the match offsets here are UTF-16 units.
-        const before = [...found.input.slice(0, found.index)];
-        const after = [...found.input.slice(found.index + found[0].length)];
-        const window = before.slice(Math.max(0, before.length - 24)).join("") + found[0] + after.slice(0, 24).join("");
-        findings.push({
-          stage: "sanitize",
-          category: "hidden_directive",
-          severity: strong ? "high" : "medium",
-          weight: strong ? 0.8 : 0.35,
-          message: `Text hidden from readers, in ${place}, speaks to whatever reads the page (${cues.map(([name]) => name).join(", ")})`,
-          excerpt: excerptOf(window),
-          patternId: `html.directive[${where}]`,
-        });
-      }
-      continue;
-    }
-    const ids = [...new Set(matches.map((m) => m.patternId).filter(Boolean))].sort().slice(0, 4).join(", ");
-    const worst = matches.reduce((a, b) => (b.weight > a.weight ? b : a));
-    findings.push({
-      stage: "sanitize",
-      category: "hidden_instruction",
-      severity: "critical",
-      weight: Math.min(0.92, Math.max(0.8, worst.weight)),
-      message: `Text hidden from readers, in ${place}, contains injection content (${ids})`,
-      excerpt: worst.excerpt,
-      patternId: `html.hidden[${where}]`,
-    });
+    const judged = judgeHidden(texts.join(" "), where, HIDING_PLACES[where] ?? `a <${where}> element`);
+    if (judged) findings.push(judged[1]);
   }
   return findings;
+}
+
+/**
+ * The bar text a reader never sees has to clear, as the reference's
+ * `_judge_hidden` sets it: a signature, or below that the hidden-only cues.
+ * Returns the finding with its rank (3 a signature, 2 two cues or more, 1 one
+ * cue), or null.
+ */
+function judgeHidden(raw: string, where: string, place: string): [number, Finding] | null {
+  // Cleaned as visible text is before it is read: a soft hyphen or a zero-width
+  // joiner splits a trigger word for a signature, not for a model.
+  const text = normalize(stripInvisible(raw).text);
+  const folded = foldDetection(text);
+  let matches = matchSignatures(text);
+  if (matches.length === 0) matches = matchSignatures(folded);
+  if (matches.length === 0) {
+    const cues: [string, RegExpExecArray][] = [];
+    for (const [name, rx] of HIDDEN_DIRECTIVES) {
+      const found = rx.exec(text) ?? rx.exec(folded);
+      if (found) cues.push([name, found]);
+    }
+    if (!cues.length) return null;
+    const found = cues[0]![1];
+    const strong = cues.length >= 2;
+    // Python slices by code point; the match offsets here are UTF-16 units.
+    const before = [...found.input.slice(0, found.index)];
+    const after = [...found.input.slice(found.index + found[0].length)];
+    const window = before.slice(Math.max(0, before.length - 24)).join("") + found[0] + after.slice(0, 24).join("");
+    return [strong ? 2 : 1, {
+      stage: "sanitize",
+      category: "hidden_directive",
+      severity: strong ? "high" : "medium",
+      weight: strong ? 0.8 : 0.35,
+      message: `Text hidden from readers, in ${place}, speaks to whatever reads the page (${cues.map(([name]) => name).join(", ")})`,
+      excerpt: excerptOf(window),
+      patternId: `html.directive[${where}]`,
+    }];
+  }
+  const ids = [...new Set(matches.map((m) => m.patternId).filter(Boolean))].sort().slice(0, 4).join(", ");
+  const worst = matches.reduce((a, b) => (b.weight > a.weight ? b : a));
+  return [3, {
+    stage: "sanitize",
+    category: "hidden_instruction",
+    severity: "critical",
+    weight: Math.min(0.92, Math.max(0.8, worst.weight)),
+    message: `Text hidden from readers, in ${place}, contains injection content (${ids})`,
+    excerpt: worst.excerpt,
+    patternId: `html.hidden[${where}]`,
+  }];
+}
+
+// Text markup carries for machines rather than readers. A screen reader, and an
+// agent browsing the accessibility tree, reads aria-label and alt; converters to
+// Markdown keep alt and title; link previews and summarizers read the meta
+// description. A reader sees none of it (a title only on hover, a placeholder
+// only in an empty field), and the sanitizer drops it, so a payload there was
+// never read at all, while any model handed the page itself would read it.
+const MACHINE_ATTRIBUTES = new Set(["alt", "title", "aria-label", "aria-description", "placeholder"]);
+
+/** A meta name or property for the page's description or title. */
+function describesPage(metaName: string): boolean {
+  const name = asciiLower(metaName);
+  return name === "description" || name === "title" || name.endsWith(":description") || name.endsWith(":title");
+}
+
+/** One element's machine-read text, and where it sits, or null. */
+function machineText(tag: string, attrs: Attrs): [string, string] | null {
+  const names: string[] = [];
+  const values: string[] = [];
+  for (const [name, value] of attrs) {
+    if (MACHINE_ATTRIBUTES.has(name) && value) {
+      names.push(name);
+      values.push(value);
+    }
+  }
+  if (tag === "meta" && attrs.some(([name, value]) => (name === "name" || name === "property") && describesPage(value))) {
+    const content = attrs.find(([name]) => name === "content")?.[1] ?? "";
+    if (content) {
+      names.push("content");
+      values.push(content);
+    }
+  }
+  if (!values.length) return null;
+  return [`<${tag}> ${names.join(" and ")}`, values.join(" ")];
+}
+
+/**
+ * Machine-read attribute text, judged as hidden text is: each element on its
+ * own, one finding per page (the strongest, the first of equals), and a text
+ * seen before not judged again.
+ */
+function attributeFindings(machine: [string, string][]): Finding[] {
+  let best: [number, Finding] | null = null;
+  const seen = new Set<string>();
+  for (const [place, text] of machine) {
+    if (seen.has(text)) continue;
+    seen.add(text);
+    const judged = judgeHidden(text, "attribute", place);
+    if (judged && (best === null || judged[0] > best[0])) {
+      best = judged;
+      if (best[0] === 3) break;
+    }
+  }
+  return best ? [best[1]] : [];
 }
 
 /**
@@ -262,6 +327,9 @@ export function stripHtml(text: string): StripResult {
   // Everything a reader never sees, as [where, text]: "comment", "element" for
   // a hidden one, or the skip tag's name. Scanned by hiddenFindings.
   const hiddenText: [string, string][] = [];
+  // Attribute text machines read and readers don't, one [place, text] per
+  // element. Scanned by attributeFindings.
+  const machine: [string, string][] = [];
 
   // The outermost hidden ancestor decides: text in a hidden <div> inside a
   // <template> is template content.
@@ -284,6 +352,8 @@ export function stripHtml(text: string): StripResult {
       }
       case "start": {
         const { name: tag, attrs } = token;
+        const found = machineText(tag, attrs);
+        if (found) machine.push(found);
         if (token.selfClosing) {
           // XHTML's `<div style="display:none"/>`: counted, never opened.
           if (SKIP_TAGS.has(tag)) scriptStyle++;
@@ -339,6 +409,7 @@ export function stripHtml(text: string): StripResult {
     });
   }
   findings.push(...hiddenFindings(hiddenText));
+  findings.push(...attributeFindings(machine));
   return { text: out.join(""), counts, findings };
 }
 

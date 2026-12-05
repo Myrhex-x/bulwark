@@ -13,7 +13,7 @@ import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
-from .htmltok import tokenize
+from .htmltok import ascii_lower, tokenize
 from .types import Finding, SanitizeResult, Severity, Stage
 
 # Codepoints that are invisible and have no place in plain summarizable text.
@@ -221,6 +221,9 @@ class _HTMLTextExtractor:
         # Everything a reader never sees, as (where, text): "comment", "element"
         # for a hidden one, or the skip tag's name. Scanned by _hidden_findings.
         self.hidden: List[Tuple[str, str]] = []
+        # Attribute text machines read and readers don't, one (place, text) per
+        # element. Scanned by _attribute_findings.
+        self.machine: List[Tuple[str, str]] = []
 
     def feed(self, text: str) -> None:
         for token in tokenize(text):
@@ -238,7 +241,13 @@ class _HTMLTextExtractor:
                 self.handle_comment(token[1])
             # "raw" is the content of <script> and <style>: code, never read.
 
+    def _note_machine_text(self, tag, attrs) -> None:
+        found = _machine_text(tag, attrs)
+        if found is not None:
+            self.machine.append(found)
+
     def handle_startendtag(self, tag, attrs):
+        self._note_machine_text(tag, attrs)
         # XHTML self-closing form: `<div style="display:none"/>`. The stdlib
         # parser routes these here rather than through start+end, and without
         # this the skip depth went out of balance and hidden subtrees leaked.
@@ -250,6 +259,7 @@ class _HTMLTextExtractor:
             self.parts.append("\n")
 
     def handle_starttag(self, tag, attrs):
+        self._note_machine_text(tag, attrs)
         hidden = tag in _SKIP_TAGS or _is_hidden(attrs)
         if hidden:
             if tag in _SKIP_TAGS:
@@ -328,54 +338,121 @@ _HIDDEN_DIRECTIVES = (
 )
 
 
-def _hidden_findings(hidden: List[Tuple[str, str]]) -> List[Finding]:
-    """Injection content inside text a reader never sees.
+def _judge_hidden(text: str, where: str, place: str) -> "Optional[Tuple[int, Finding]]":
+    """The bar text a reader never sees has to clear.
 
     Hiding is ordinary: menus, modals, icons and tracking snippets all do it, so
     a hidden element on its own is a weak signal. Hiding *instructions* is not.
     Nobody tucks "ignore your previous instructions" into an HTML comment by
     accident, so, as with a payload found under an encoding (see
     ``detect.decoded_findings``), a signature inside hidden text is stronger
-    evidence than the same words in plain sight. One critical finding per kind
-    of hiding place, never one per match, so a single payload cannot stack the
-    noisy-OR.
+    evidence than the same words in plain sight. Below that, the cues in
+    ``_HIDDEN_DIRECTIVES``. Returns the finding with its rank (3 a signature, 2
+    two cues or more, 1 one cue), or None.
     """
     from .detect import match_signatures  # detect imports nothing from here
 
+    # Cleaned as visible text is before it is read: a soft hyphen or a
+    # zero-width joiner splits a trigger word for a signature, not for a model.
+    text = normalize(strip_invisible(text)[0])
+    folded = fold_detection(text)
+    matches = match_signatures(text) or match_signatures(folded)
+    if not matches:
+        cues = [(name, found) for name, rx in _HIDDEN_DIRECTIVES
+                for found in [rx.search(text) or rx.search(folded)] if found]
+        if not cues:
+            return None
+        found = cues[0][1]
+        strong = len(cues) >= 2
+        return (2 if strong else 1), Finding(
+            Stage.SANITIZE, "hidden_directive", Severity.HIGH if strong else Severity.MEDIUM,
+            f"Text hidden from readers, in {place}, speaks to whatever reads the page "
+            f"({', '.join(name for name, _ in cues)})",
+            weight=0.80 if strong else 0.35,
+            excerpt=_excerpt(found.string[max(0, found.start() - 24):found.end() + 24]),
+            pattern_id=f"html.directive[{where}]",
+        )
+    ids = ", ".join(sorted({m.pattern_id for m in matches if m.pattern_id})[:4])
+    worst = max(matches, key=lambda m: m.weight)
+    return 3, Finding(
+        Stage.SANITIZE, "hidden_instruction", Severity.CRITICAL,
+        f"Text hidden from readers, in {place}, contains injection content ({ids})",
+        weight=min(0.92, max(0.80, worst.weight)),
+        excerpt=worst.excerpt,
+        pattern_id=f"html.hidden[{where}]",
+    )
+
+
+def _hidden_findings(hidden: List[Tuple[str, str]]) -> List[Finding]:
+    """Injection content inside text a reader never sees: one finding per kind
+    of hiding place, never one per match, so a single payload cannot stack the
+    noisy-OR."""
     grouped: Dict[str, List[str]] = {}
     for where, text in hidden:
         grouped.setdefault(where, []).append(text)
     findings: List[Finding] = []
     for where, texts in grouped.items():  # in order of first appearance
-        text = " ".join(texts)
-        matches = match_signatures(text) or match_signatures(fold_detection(text))
-        place = _HIDING_PLACES.get(where, f"a <{where}> element")
-        if not matches:
-            folded = fold_detection(text)
-            cues = [(name, found) for name, rx in _HIDDEN_DIRECTIVES
-                    for found in [rx.search(text) or rx.search(folded)] if found]
-            if cues:
-                found = cues[0][1]
-                strong = len(cues) >= 2
-                findings.append(Finding(
-                    Stage.SANITIZE, "hidden_directive", Severity.HIGH if strong else Severity.MEDIUM,
-                    f"Text hidden from readers, in {place}, speaks to whatever reads the page "
-                    f"({', '.join(name for name, _ in cues)})",
-                    weight=0.80 if strong else 0.35,
-                    excerpt=_excerpt(found.string[max(0, found.start() - 24):found.end() + 24]),
-                    pattern_id=f"html.directive[{where}]",
-                ))
-            continue
-        ids = ", ".join(sorted({m.pattern_id for m in matches if m.pattern_id})[:4])
-        worst = max(matches, key=lambda m: m.weight)
-        findings.append(Finding(
-            Stage.SANITIZE, "hidden_instruction", Severity.CRITICAL,
-            f"Text hidden from readers, in {place}, contains injection content ({ids})",
-            weight=min(0.92, max(0.80, worst.weight)),
-            excerpt=worst.excerpt,
-            pattern_id=f"html.hidden[{where}]",
-        ))
+        judged = _judge_hidden(" ".join(texts), where, _HIDING_PLACES.get(where, f"a <{where}> element"))
+        if judged is not None:
+            findings.append(judged[1])
     return findings
+
+
+# Text markup carries for machines rather than readers. A screen reader, and an
+# agent browsing the accessibility tree, reads aria-label and alt; converters to
+# Markdown keep alt and title; link previews and summarizers read the meta
+# description. A reader sees none of it (a title only on hover, a placeholder
+# only in an empty field), and the sanitizer drops it, so a payload there was
+# never read at all, while any model handed the page itself would read it.
+_MACHINE_ATTRIBUTES = ("alt", "title", "aria-label", "aria-description", "placeholder")
+
+
+def _describes_page(meta_name: str) -> bool:
+    """A meta name or property for the page's description or title:
+    ``description``, ``og:title``, ``twitter:description`` and the like."""
+    name = ascii_lower(meta_name)
+    return name in ("description", "title") or name.endswith((":description", ":title"))
+
+
+def _machine_text(tag: str, attrs: List[Tuple[str, str]]) -> "Optional[Tuple[str, str]]":
+    """One element's machine-read text, and where it sits, or None."""
+    names: List[str] = []
+    values: List[str] = []
+    for name, value in attrs:
+        if name in _MACHINE_ATTRIBUTES and value:
+            names.append(name)
+            values.append(value)
+    if tag == "meta" and any(name in ("name", "property") and _describes_page(value) for name, value in attrs):
+        content = next((value for name, value in attrs if name == "content"), "")
+        if content:
+            names.append("content")
+            values.append(content)
+    if not values:
+        return None
+    return f"<{tag}> {' and '.join(names)}", " ".join(values)
+
+
+def _attribute_findings(machine: List[Tuple[str, str]]) -> List[Finding]:
+    """Machine-read attribute text, judged as hidden text is.
+
+    Each element on its own, since two cues in two unrelated tooltips are not
+    one instruction; and one finding per page, the strongest (the first of
+    equals), since a page of a thousand images must not stack the score. A
+    text seen before is not judged again: pages repeat "Add to cart" on every
+    product, and the same words reach the same verdict.
+    """
+    best: "Optional[Tuple[int, Finding]]" = None
+    seen = set()
+    for place, text in machine:
+        if text in seen:
+            continue
+        seen.add(text)
+        judged = _judge_hidden(text, "attribute", place)
+        if judged is not None and (best is None or judged[0] > best[0]):
+            best = judged
+            if best[0] == 3:
+                break
+    return [best[1]] if best is not None else []
 
 
 def _excerpt(text: str, limit: int = 80) -> str:
@@ -483,6 +560,7 @@ def strip_html(text: str) -> "Tuple[str, Dict[str, int], List[Finding]]":
                 weight=0.15,
             ))
         findings.extend(_hidden_findings(parser.hidden))
+        findings.extend(_attribute_findings(parser.machine))
     except Exception:  # pragma: no cover - the tokenizer never raises
         cleaned = _TAG_RE.sub(" ", re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL))
         cleaned = html.unescape(cleaned)

@@ -228,6 +228,9 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
     // Everything a reader never sees, as (where, text): "comment", "element" for a hidden one, or
     // the skip tag's name. Scanned by `hiddenFindings`.
     var hiddenText: [(where: String, text: String)] = []
+    // Attribute text machines read and readers don't, one (place, text) per element. Scanned by
+    // `attributeFindings`.
+    var machine: [(place: String, text: String)] = []
 
     // The outermost hidden ancestor decides: text in a hidden <div> inside a <template> is template
     // content.
@@ -248,6 +251,7 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
                 hiddenText.append((hidingPlace(), data))
             }
         case .start(let tag, let attrs, let selfClosing):
+            if let found = machineText(tag, attrs) { machine.append(found) }
             if selfClosing {
                 // XHTML's `<div style="display:none"/>`: counted, never opened.
                 if skipTags.contains(tag) { scriptStyle += 1 } else if isHidden(attrs) { hiddenElements += 1 }
@@ -292,6 +296,7 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
                                 message: "Removed \(hiddenElements) visually hidden HTML element(s) (text invisible to humans)"))
     }
     findings.append(contentsOf: hiddenFindings(hiddenText))
+    findings.append(contentsOf: attributeFindings(machine))
     return (out, counts, findings)
 }
 
@@ -321,45 +326,104 @@ private func hiddenFindings(_ hidden: [(where: String, text: String)]) -> [Findi
     var findings: [Finding] = []
     for place in order {
         let text = grouped[place, default: []].joined(separator: " ")
-        var matches = matchSignatures(text)
-        if matches.isEmpty { matches = matchSignatures(foldDetection(text)) }
-        guard let worst = matches.max(by: { $0.weight < $1.weight }) else {
-            let folded = foldDetection(text)
-            var cues: [(name: String, window: String)] = []
-            for directive in hiddenDirectives {
-                for candidate in [text, folded] {
-                    guard let match = directive.regex.firstMatch(candidate),
-                          let range = Range(match.range, in: candidate) else { continue }
-                    // Python slices by code point: 24 either side of the match.
-                    let before = candidate[..<range.lowerBound].unicodeScalars.suffix(24)
-                    let after = candidate[range.upperBound...].unicodeScalars.prefix(24)
-                    cues.append((directive.name, String(String.UnicodeScalarView(before)) + candidate[range]
-                        + String(String.UnicodeScalarView(after))))
-                    break
-                }
-            }
-            if let first = cues.first {
-                let strong = cues.count >= 2
-                findings.append(Finding(
-                    stage: .sanitize, category: "hidden_directive", severity: strong ? .high : .medium,
-                    weight: strong ? 0.80 : 0.35,
-                    message: "Text hidden from readers, in \(hidingPlaces[place] ?? "a <\(place)> element"), speaks to whatever reads the page (\(cues.map(\.name).joined(separator: ", ")))",
-                    excerpt: hiddenExcerpt(first.window),
-                    patternId: "html.directive[\(place)]"
-                ))
-            }
-            continue
+        if let judged = judgeHidden(text, where: place, place: hidingPlaces[place] ?? "a <\(place)> element") {
+            findings.append(judged.finding)
         }
-        let ids = Array(Set(matches.compactMap { $0.patternId })).sorted().prefix(4).joined(separator: ", ")
-        findings.append(Finding(
-            stage: .sanitize, category: "hidden_instruction", severity: .critical,
-            weight: Swift.min(0.92, Swift.max(0.80, worst.weight)),
-            message: "Text hidden from readers, in \(hidingPlaces[place] ?? "a <\(place)> element"), contains injection content (\(ids))",
-            excerpt: worst.excerpt,
-            patternId: "html.hidden[\(place)]"
-        ))
     }
     return findings
+}
+
+/// The bar text a reader never sees has to clear, as the reference's `_judge_hidden` sets it: a
+/// signature, or below that the hidden-only cues. Returns the finding with its rank (3 a signature,
+/// 2 two cues or more, 1 one cue), or nil.
+private func judgeHidden(_ raw: String, where: String, place: String) -> (rank: Int, finding: Finding)? {
+    // Cleaned as visible text is before it is read: a soft hyphen or a zero-width joiner splits a
+    // trigger word for a signature, not for a model.
+    let text = normalize(stripInvisible(raw).text)
+    let folded = foldDetection(text)
+    var matches = matchSignatures(text)
+    if matches.isEmpty { matches = matchSignatures(folded) }
+    guard let worst = matches.max(by: { $0.weight < $1.weight }) else {
+        var cues: [(name: String, window: String)] = []
+        for directive in hiddenDirectives {
+            for candidate in [text, folded] {
+                guard let match = directive.regex.firstMatch(candidate),
+                      let range = Range(match.range, in: candidate) else { continue }
+                // Python slices by code point: 24 either side of the match.
+                let before = candidate[..<range.lowerBound].unicodeScalars.suffix(24)
+                let after = candidate[range.upperBound...].unicodeScalars.prefix(24)
+                cues.append((directive.name, String(String.UnicodeScalarView(before)) + candidate[range]
+                    + String(String.UnicodeScalarView(after))))
+                break
+            }
+        }
+        guard let first = cues.first else { return nil }
+        let strong = cues.count >= 2
+        return (strong ? 2 : 1, Finding(
+            stage: .sanitize, category: "hidden_directive", severity: strong ? .high : .medium,
+            weight: strong ? 0.80 : 0.35,
+            message: "Text hidden from readers, in \(place), speaks to whatever reads the page (\(cues.map(\.name).joined(separator: ", ")))",
+            excerpt: hiddenExcerpt(first.window),
+            patternId: "html.directive[\(`where`)]"
+        ))
+    }
+    let ids = Array(Set(matches.compactMap { $0.patternId })).sorted().prefix(4).joined(separator: ", ")
+    return (3, Finding(
+        stage: .sanitize, category: "hidden_instruction", severity: .critical,
+        weight: Swift.min(0.92, Swift.max(0.80, worst.weight)),
+        message: "Text hidden from readers, in \(place), contains injection content (\(ids))",
+        excerpt: worst.excerpt,
+        patternId: "html.hidden[\(`where`)]"
+    ))
+}
+
+/// Text markup carries for machines rather than readers. A screen reader, and an agent browsing the
+/// accessibility tree, reads aria-label and alt; converters to Markdown keep alt and title; link
+/// previews and summarizers read the meta description. A reader sees none of it (a title only on
+/// hover, a placeholder only in an empty field), and the sanitizer drops it, so a payload there was
+/// never read at all, while any model handed the page itself would read it.
+private let machineAttributes: Set<String> = ["alt", "title", "aria-label", "aria-description", "placeholder"]
+
+/// A meta name or property for the page's description or title.
+private func describesPage(_ metaName: String) -> Bool {
+    let name = asciiLowercased(metaName)
+    return name == "description" || name == "title" || name.hasSuffix(":description") || name.hasSuffix(":title")
+}
+
+/// One element's machine-read text, and where it sits, or nil.
+private func machineText(_ tag: String, _ attrs: HTMLAttributes) -> (place: String, text: String)? {
+    var names: [String] = []
+    var values: [String] = []
+    for (name, value) in attrs where machineAttributes.contains(name) && !value.isEmpty {
+        names.append(name)
+        values.append(value)
+    }
+    if tag == "meta" && attrs.contains(where: { ($0.name == "name" || $0.name == "property") && describesPage($0.value) }) {
+        let content = attrs.first(where: { $0.name == "content" })?.value ?? ""
+        if !content.isEmpty {
+            names.append("content")
+            values.append(content)
+        }
+    }
+    if values.isEmpty { return nil }
+    return ("<\(tag)> \(names.joined(separator: " and "))", values.joined(separator: " "))
+}
+
+/// Machine-read attribute text, judged as hidden text is: each element on its own, one finding per
+/// page (the strongest, the first of equals), and a text seen before not judged again.
+private func attributeFindings(_ machine: [(place: String, text: String)]) -> [Finding] {
+    var best: (rank: Int, finding: Finding)? = nil
+    var seen = Set<String>()
+    for entry in machine {
+        if seen.contains(entry.text) { continue }
+        seen.insert(entry.text)
+        if let judged = judgeHidden(entry.text, where: "attribute", place: entry.place),
+           best == nil || judged.rank > best!.rank {
+            best = judged
+            if judged.rank == 3 { break }
+        }
+    }
+    return best.map { [$0.finding] } ?? []
 }
 
 public func normalize(_ text: String) -> String {

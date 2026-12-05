@@ -30,7 +30,10 @@ canonicalize text so detection can't be evaded with look-alikes.
   repeated attribute is ignored, comments end at `-->` or `--!>`, `<?…>` and
   `<!…>` are bogus comments, and every HTML5 character reference is decoded
   once. A stack-based extractor on top drops nested hidden subtrees; what hidden
-  text says is scanned, except code in `<script>` and `<style>`.
+  text says is scanned, except code in `<script>` and `<style>`, and so is the
+  text machines read and readers don't (`alt`, `title`, `aria-label`,
+  `aria-description`, `placeholder`, the meta description and title), each
+  element judged on its own and one finding per page at most.
 - Emits `Finding`s for anything dangerous it removed (e.g. tag-char smuggling is
   itself strong evidence of an attack, weight `0.90`).
 

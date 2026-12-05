@@ -87,7 +87,8 @@ def _ascii_alnum(ch: str) -> bool:
     return ("0" <= ch <= "9") or ("a" <= ch <= "z") or ("A" <= ch <= "Z")
 
 
-def _ascii_lower(text: str) -> str:
+def ascii_lower(text: str) -> str:
+    """Lower-case A-Z only, as HTML does for names: the same in every language."""
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
 
 
@@ -153,7 +154,7 @@ def _attributes(s: str, j: int, n: int) -> Optional[Tuple[int, Attrs, bool]]:
         j += 1
         while j < n and s[j] not in _WS and s[j] not in "/>=":
             j += 1
-        name = _ascii_lower(s[start:j])
+        name = ascii_lower(s[start:j])
         value = ""
         k = j
         while k < n and s[k] in _WS:
@@ -194,7 +195,7 @@ def _raw_end(s: str, i: int, n: int, name: str) -> int:
         if j < 0:
             return -1
         k = j + 2 + len(name)
-        if k < n and _ascii_lower(s[j + 2:k]) == name and (s[k] in _WS or s[k] in "/>"):
+        if k < n and ascii_lower(s[j + 2:k]) == name and (s[k] in _WS or s[k] in "/>"):
             return j
         j += 2
 
@@ -252,7 +253,7 @@ def tokenize(s: str) -> List[Token]:
             j = i + 1
             while j < n and s[j] not in _WS and s[j] not in "/>":
                 j += 1
-            name = _ascii_lower(s[i + 1:j])
+            name = ascii_lower(s[i + 1:j])
             read = _attributes(s, j, n)
             if read is None:
                 i = _salvage(s, i, n, text)
@@ -267,7 +268,7 @@ def tokenize(s: str) -> List[Token]:
                 j = i + 2
                 while j < n and s[j] not in _WS and s[j] not in "/>":
                     j += 1
-                name = _ascii_lower(s[i + 2:j])
+                name = ascii_lower(s[i + 2:j])
                 read = _attributes(s, j, n)
                 if read is None:
                     i = _salvage(s, i, n, text)
@@ -286,7 +287,7 @@ def tokenize(s: str) -> List[Token]:
             if s.startswith("<!--", i):
                 i, data = _comment(s, i, n)
                 tokens.append(("comment", data))
-            elif _ascii_lower(s[i + 2:i + 9]) == "doctype":
+            elif ascii_lower(s[i + 2:i + 9]) == "doctype":
                 i, _ = _bogus_comment(s, i + 9, n)
             else:
                 i, data = _bogus_comment(s, i + 2, n)
