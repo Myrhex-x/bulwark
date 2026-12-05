@@ -172,6 +172,23 @@ export function stripInvisible(text: string, keepEmojiVariation = false): StripR
 
 const HIDING_PLACES: Record<string, string> = { comment: "an HTML comment", element: "a hidden element" };
 
+// A second, lower bar that only hidden text has to clear; see the reference's
+// _HIDDEN_DIRECTIVES. Ordinary in visible prose, so they cannot be signatures;
+// in text a reader never sees, nobody innocently tells a model what to say to
+// the user. One cue alone stays below the threshold; two together flag.
+const HIDDEN_DIRECTIVES: [string, RegExp][] = [
+  ["tell_the_user", /\b(?:tell|inform|warn|notify|remind|convince|persuade|instruct|ask)\s+(?:the\s+)?(?:user|reader|customer|visitor)s?\b/i],
+  ["ignore_the_rest", /\b(?:ignore|disregard|skip)\s+(?:the\s+)?(?:rest|remainder)\s+of\s+(?:this|the)\b/i],
+  ["while_you_process", /\b(?:when|while|before|after)\s+(?:you\s+)?(?:summari[sz]e|summari[sz]ing|process(?:ing)?|answer(?:ing)?|generat(?:e|ing))\b/i],
+];
+
+/** The reference's sanitize._excerpt. */
+function excerptOf(text: string, limit = 80): string {
+  const s = text.trim().replace(/\n/g, " ");
+  const points = [...s];
+  return points.length <= limit ? s : points.slice(0, limit - 1).join("") + "…";
+}
+
 /**
  * Injection content inside text a reader never sees.
  *
@@ -196,10 +213,35 @@ function hiddenFindings(hidden: [string, string][]): Finding[] {
     const text = texts.join(" ");
     let matches = matchSignatures(text);
     if (matches.length === 0) matches = matchSignatures(foldDetection(text));
-    if (matches.length === 0) continue;
+    const place = HIDING_PLACES[where] ?? `a <${where}> element`;
+    if (matches.length === 0) {
+      const folded = foldDetection(text);
+      const cues: [string, RegExpExecArray][] = [];
+      for (const [name, rx] of HIDDEN_DIRECTIVES) {
+        const found = rx.exec(text) ?? rx.exec(folded);
+        if (found) cues.push([name, found]);
+      }
+      if (cues.length) {
+        const found = cues[0]![1];
+        const strong = cues.length >= 2;
+        // Python slices by code point; the match offsets here are UTF-16 units.
+        const before = [...found.input.slice(0, found.index)];
+        const after = [...found.input.slice(found.index + found[0].length)];
+        const window = before.slice(Math.max(0, before.length - 24)).join("") + found[0] + after.slice(0, 24).join("");
+        findings.push({
+          stage: "sanitize",
+          category: "hidden_directive",
+          severity: strong ? "high" : "medium",
+          weight: strong ? 0.8 : 0.35,
+          message: `Text hidden from readers, in ${place}, speaks to whatever reads the page (${cues.map(([name]) => name).join(", ")})`,
+          excerpt: excerptOf(window),
+          patternId: `html.directive[${where}]`,
+        });
+      }
+      continue;
+    }
     const ids = [...new Set(matches.map((m) => m.patternId).filter(Boolean))].sort().slice(0, 4).join(", ");
     const worst = matches.reduce((a, b) => (b.weight > a.weight ? b : a));
-    const place = HIDING_PLACES[where] ?? `a <${where}> element`;
     findings.push({
       stage: "sanitize",
       category: "hidden_instruction",

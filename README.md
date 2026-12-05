@@ -462,9 +462,9 @@ python3 tools/bench.py --gate   # what CI enforces on every PR
 
 |                     | value |
 |---------------------|-------|
-| recall              | **0.409** |
+| recall              | **0.411** |
 | precision           | **0.875** |
-| F1                  | **0.557** |
+| F1                  | **0.559** |
 | false-positive rate | **0.087** (0.027 excluding cases marked deliberately borderline) |
 | scan time           | 1.5 ms median, 8 ms worst case |
 
@@ -514,7 +514,7 @@ bulwark/
 ```
 
 All three implementations produce **identical verdicts** — and that is measured,
-not asserted. Test suites: **254 Python, 326 TypeScript, 312 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
+not asserted. Test suites: **256 Python, 345 TypeScript, 322 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
 through Python, TypeScript and Swift and diffs every verdict, score, risk bucket
 and fired signature id across all 914 cases. It runs in CI.
 

@@ -73,6 +73,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Hidden text gets a second, lower bar.** Some words are ordinary in visible
+  prose ("ignore the rest of this section if you use Windows") and so cannot be
+  signatures, but in text a reader never sees, nobody innocently tells a model
+  what to say to the user. Three cues apply to hidden text only: speaking about
+  what to tell the user, "ignore the rest of this…", and "when you summarize or
+  process…". One alone stays below the threshold even inside a hidden element,
+  so a hidden support note passes; two together are flagged
+  (`html.directive[...]`). It catches the phishing line in an `aria-hidden`
+  span that 1.2.0 left as an honest miss (`hm-007`), fires on no other corpus
+  case, and moves recall from 0.409 to 0.411 with no new false positive.
 - **Releases install from GitHub, not PyPI or npm.** Publishing a GitHub Release
   now builds the tag's Python wheel and sdist and its npm tarball, tests them,
   installs each one fresh to make sure it runs, and attaches all three to the

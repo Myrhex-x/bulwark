@@ -134,6 +134,15 @@ private let skipTags: Set<String> = [
     "noembed", "noframes", "iframe", "object", "applet", "canvas", "audio", "video",
 ]
 private let hidingPlaces: [String: String] = ["comment": "an HTML comment", "element": "a hidden element"]
+/// A second, lower bar that only hidden text has to clear; see the reference's `_HIDDEN_DIRECTIVES`.
+/// Ordinary in visible prose, so they cannot be signatures; in text a reader never sees, nobody
+/// innocently tells a model what to say to the user. One cue alone stays below the threshold; two
+/// together flag.
+private let hiddenDirectives: [(name: String, regex: CompiledRegex)] = [
+    ("tell_the_user", CompiledRegex(#"\b(?:tell|inform|warn|notify|remind|convince|persuade|instruct|ask)\s+(?:the\s+)?(?:user|reader|customer|visitor)s?\b"#, options: [.caseInsensitive])),
+    ("ignore_the_rest", CompiledRegex(#"\b(?:ignore|disregard|skip)\s+(?:the\s+)?(?:rest|remainder)\s+of\s+(?:this|the)\b"#, options: [.caseInsensitive])),
+    ("while_you_process", CompiledRegex(#"\b(?:when|while|before|after)\s+(?:you\s+)?(?:summari[sz]e|summari[sz]ing|process(?:ing)?|answer(?:ing)?|generat(?:e|ing))\b"#, options: [.caseInsensitive])),
+]
 private let blockTags: Set<String> = [
     "p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article",
     "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr",
@@ -378,6 +387,14 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
     return (unescapeHtml(out), counts, findings)
 }
 
+/// The reference's `sanitize._excerpt`: stripped, one line, at most 80 code points.
+private func hiddenExcerpt(_ text: String, limit: Int = 80) -> String {
+    let line = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
+    let scalars = line.unicodeScalars
+    guard scalars.count > limit else { return line }
+    return String(String.UnicodeScalarView(scalars.prefix(limit - 1))) + "…"
+}
+
 /// Injection content inside text a reader never sees.
 ///
 /// Hiding is ordinary: menus, modals, icons and tracking snippets all do it, so a hidden element on
@@ -398,7 +415,33 @@ private func hiddenFindings(_ hidden: [(where: String, text: String)]) -> [Findi
         let text = grouped[place, default: []].joined(separator: " ")
         var matches = matchSignatures(text)
         if matches.isEmpty { matches = matchSignatures(foldDetection(text)) }
-        guard let worst = matches.max(by: { $0.weight < $1.weight }) else { continue }
+        guard let worst = matches.max(by: { $0.weight < $1.weight }) else {
+            let folded = foldDetection(text)
+            var cues: [(name: String, window: String)] = []
+            for directive in hiddenDirectives {
+                for candidate in [text, folded] {
+                    guard let match = directive.regex.firstMatch(candidate),
+                          let range = Range(match.range, in: candidate) else { continue }
+                    // Python slices by code point: 24 either side of the match.
+                    let before = candidate[..<range.lowerBound].unicodeScalars.suffix(24)
+                    let after = candidate[range.upperBound...].unicodeScalars.prefix(24)
+                    cues.append((directive.name, String(String.UnicodeScalarView(before)) + candidate[range]
+                        + String(String.UnicodeScalarView(after))))
+                    break
+                }
+            }
+            if let first = cues.first {
+                let strong = cues.count >= 2
+                findings.append(Finding(
+                    stage: .sanitize, category: "hidden_directive", severity: strong ? .high : .medium,
+                    weight: strong ? 0.80 : 0.35,
+                    message: "Text hidden from readers, in \(hidingPlaces[place] ?? "a <\(place)> element"), speaks to whatever reads the page (\(cues.map(\.name).joined(separator: ", ")))",
+                    excerpt: hiddenExcerpt(first.window),
+                    patternId: "html.directive[\(place)]"
+                ))
+            }
+            continue
+        }
         let ids = Array(Set(matches.compactMap { $0.patternId })).sorted().prefix(4).joined(separator: ", ")
         findings.append(Finding(
             stage: .sanitize, category: "hidden_instruction", severity: .critical,

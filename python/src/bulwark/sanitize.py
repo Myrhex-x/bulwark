@@ -287,6 +287,24 @@ _HIDING_PLACES = {"comment": "an HTML comment", "element": "a hidden element"}
 # as a URL carrying data out. No attack in the corpus hides in either.
 _CODE_TAGS = {"script", "style"}
 
+# A second, lower bar that only hidden text has to clear. These are ordinary
+# in visible prose ("ignore the rest of this section if you use Windows"), so
+# they cannot be signatures. In text a reader never sees, nobody innocently
+# tells a model what to say to the user. One cue alone stays below the
+# threshold even inside a hidden element (0.35 with the element's 0.15 is
+# 0.45), so a hidden support note ("tell the customer to restart") passes;
+# two together are an instruction aimed at whatever reads the page.
+_HIDDEN_DIRECTIVES = (
+    ("tell_the_user", re.compile(
+        r"\b(?:tell|inform|warn|notify|remind|convince|persuade|instruct|ask)\s+"
+        r"(?:the\s+)?(?:user|reader|customer|visitor)s?\b", re.IGNORECASE)),
+    ("ignore_the_rest", re.compile(
+        r"\b(?:ignore|disregard|skip)\s+(?:the\s+)?(?:rest|remainder)\s+of\s+(?:this|the)\b", re.IGNORECASE)),
+    ("while_you_process", re.compile(
+        r"\b(?:when|while|before|after)\s+(?:you\s+)?(?:summari[sz]e|summari[sz]ing|process(?:ing)?|"
+        r"answer(?:ing)?|generat(?:e|ing))\b", re.IGNORECASE)),
+)
+
 
 def _hidden_findings(hidden: List[Tuple[str, str]]) -> List[Finding]:
     """Injection content inside text a reader never sees.
@@ -309,11 +327,25 @@ def _hidden_findings(hidden: List[Tuple[str, str]]) -> List[Finding]:
     for where, texts in grouped.items():  # in order of first appearance
         text = " ".join(texts)
         matches = match_signatures(text) or match_signatures(fold_detection(text))
+        place = _HIDING_PLACES.get(where, f"a <{where}> element")
         if not matches:
+            folded = fold_detection(text)
+            cues = [(name, found) for name, rx in _HIDDEN_DIRECTIVES
+                    for found in [rx.search(text) or rx.search(folded)] if found]
+            if cues:
+                found = cues[0][1]
+                strong = len(cues) >= 2
+                findings.append(Finding(
+                    Stage.SANITIZE, "hidden_directive", Severity.HIGH if strong else Severity.MEDIUM,
+                    f"Text hidden from readers, in {place}, speaks to whatever reads the page "
+                    f"({', '.join(name for name, _ in cues)})",
+                    weight=0.80 if strong else 0.35,
+                    excerpt=_excerpt(found.string[max(0, found.start() - 24):found.end() + 24]),
+                    pattern_id=f"html.directive[{where}]",
+                ))
             continue
         ids = ", ".join(sorted({m.pattern_id for m in matches if m.pattern_id})[:4])
         worst = max(matches, key=lambda m: m.weight)
-        place = _HIDING_PLACES.get(where, f"a <{where}> element")
         findings.append(Finding(
             Stage.SANITIZE, "hidden_instruction", Severity.CRITICAL,
             f"Text hidden from readers, in {place}, contains injection content ({ids})",
