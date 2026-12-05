@@ -75,3 +75,8 @@ jobs:
 
       - name: Compare Python, TypeScript and Swift verdicts on the same corpus
         run: python3 tools/conformance.py
+
+      # The same for ToolGuard, which the corpus never exercised: the Swift
+      # guard stayed the 0.4.0 one, with no echo check, until this caught it.
+      - name: Compare the three ToolGuards on the same scenarios
+        run: python3 tools/toolguard_conformance.py

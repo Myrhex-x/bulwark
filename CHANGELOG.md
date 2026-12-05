@@ -19,10 +19,36 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   starts clean. A refusal names the server the injection came through.
   `--isolated` keeps a server's pause to itself. Verified with two real Bulwark
   processes in the tests.
-- **`ToolGuard.markTainted(source, hosts)`** (`mark_tainted` in Python): taint a
-  session from outside, as when another guard on the same agent saw the
-  injection, including the hosts it named. Swift follows with its ToolGuard
-  port.
+- **`ToolGuard.markTainted(source, hosts)`** (`mark_tainted` in Python,
+  `markTainted(source:hosts:)` in Swift): taint a session from outside, as when
+  another guard on the same agent saw the injection, including the hosts it
+  named.
+- **The three ToolGuards are compared in CI**, the way detection is.
+  `tools/toolguard_conformance.py` plays 46 scenarios (every URL check, nested
+  arguments, smuggling, the loop limits, the taint and echo rules, redaction)
+  through Python, TypeScript and Swift and diffs each step's verdict, reason
+  and findings, the taint after each step, and the hosts each guard
+  remembers. They agree on every step. A one-word change planted in one
+  language was reported at exactly the steps it touched.
+
+### Fixed
+
+- **Swift's ToolGuard had never been ported.** The 1.1.0 changelog said it had;
+  it was still the 0.4.0 guard:
+  - it took flat string arguments only, so a URL one level down, inside
+    `{"request": {"url": …}}`, was never checked;
+  - it ran its own URL checks instead of the shared analyzer, so a payload
+    hidden in a path or a subdomain, a punycode or mixed-script host, and
+    an over-long URL measured differently all went their own way;
+  - it allowed opaque tokens of 256 characters where the others allow 48;
+  - it had no echo check at all, so a call to the very address an
+    injection named went through.
+
+  It is now a step-for-step port of the reference. URL findings carry the
+  shared analyzer's names (`url_credentials`, `url_opaque_payload` and so on)
+  instead of `tool_url_*`. New: `checkCall(tool:risk:json:)` for nested JSON
+  arguments (the string-dictionary form still works), `echoedHosts`, `reset()`,
+  `ToolGuardConfig.strict()`, `maxArgumentChars` and `blockEchoedHosts`.
 
 ### Changed
 

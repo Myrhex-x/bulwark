@@ -319,6 +319,13 @@ one is refused outright, regardless of taint policy. That memory deliberately
 survives `clearTaint()` — a user confirming "carry on reading that page" is not
 consenting to a request reaching the address the injection asked for.
 
+The three ToolGuards are held to one answer the way detection is:
+`python3 tools/toolguard_conformance.py` plays 46 scenarios, every check above
+and the taint and echo rules, through Python, TypeScript and Swift and diffs each
+step's verdict, reason and findings. They agree on all of them, and CI keeps it
+that way. (Before 1.2.x the Swift guard was still the 0.4.0 one, with no echo
+check, and nothing measured it.)
+
 ---
 
 ## MCP firewall: put any MCP server behind Bulwark
