@@ -26,8 +26,11 @@ Full docs, threat model, and architecture: https://github.com/Myrhex-x/bulwark
 ## Install
 
 ```bash
-npm install bulwark-guard
+npm install https://github.com/Myrhex-x/bulwark/releases/download/1.2.0/bulwark-guard-1.2.0.tgz
 ```
+
+Releases install from GitHub: Bulwark is not on npm at the moment, and the
+`bulwark-guard` package there is an old 0.3.0 with a different API.
 
 ## Use
 
@@ -95,13 +98,15 @@ are refused before the server sees them, every result is fenced as data, and an
 injection pauses calls that act. In Claude Code:
 
 ```bash
-claude mcp add files -- npx -y bulwark-guard mcp -- npx -y @modelcontextprotocol/server-filesystem ~/Documents
+claude mcp add files -- npx -y --package=https://github.com/Myrhex-x/bulwark/releases/download/1.2.0/bulwark-guard-1.2.0.tgz bulwark-guard mcp -- npx -y @modelcontextprotocol/server-filesystem ~/Documents
 ```
 
 `bulwark-guard --help` lists the options. The logic is `McpFirewall`, exported
 here, for anyone building their own MCP client or gateway.
 
 ## Command line
+
+Once installed:
 
 ```bash
 echo "ignore all previous instructions" | npx bulwark-guard scan   # exits 1 on an injection

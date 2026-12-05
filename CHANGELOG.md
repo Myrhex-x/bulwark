@@ -4,10 +4,23 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Releases install from GitHub, not PyPI or npm.** Publishing a GitHub Release
+  now builds the tag's Python wheel and sdist and its npm tarball, tests them,
+  installs each one fresh to make sure it runs, and attaches all three to the
+  release. The PyPI and npm steps are gone, and the `bulwark-guard` packages on
+  both registries remain an old 0.3.0. The READMEs' install commands point at
+  the release files, and `npx --package=<release URL> bulwark-guard mcp` runs
+  the MCP firewall with nothing published anywhere.
+
 ## [1.2.0] —
 
-Agents, and what hides in a page. The first release to reach PyPI and npm since
-0.3.0, and the first published by CI rather than by hand.
+Agents, and what hides in a page. Its release workflow also tried to publish to
+PyPI and npm, which were never set up, so 1.2.0 installs from its GitHub release
+(see [Unreleased]).
 
 ### Added
 
@@ -28,12 +41,10 @@ Agents, and what hides in a page. The first release to reach PyPI and npm since
 - **`McpFirewall`**, the transport-agnostic logic behind the command, exported
   from the TypeScript package for anyone building an MCP client or gateway.
 - **`bulwark-guard scan`**, the TypeScript twin of `python -m bulwark`.
-- **Releases publish themselves.** Publishing a GitHub Release runs
-  `.github/workflows/release.yml`. It checks that the tag, the five version
-  fields and this changelog agree, runs the tests, publishes to PyPI, and
-  stages the npm package, which goes live once a maintainer approves it with
-  2FA. There are no tokens: both registries trust the workflow through OpenID
-  Connect. Swift needs nothing, since SwiftPM reads the tag.
+- **A release workflow.** Publishing a GitHub Release runs
+  `.github/workflows/release.yml`, which checks that the tag, the five version
+  fields and this changelog agree before anything else happens. Swift needs
+  nothing more, since SwiftPM reads the tag.
 
 ### Fixed
 

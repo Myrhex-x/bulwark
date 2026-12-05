@@ -15,10 +15,13 @@ Full docs, threat model, and architecture: https://github.com/Myrhex-x/bulwark
 ## Install
 
 ```bash
-pip install bulwark-guard                 # zero dependencies
-pip install "bulwark-guard[openai]"       # optional OpenAI adapter
-pip install "bulwark-guard[anthropic]"    # optional Anthropic adapter
+pip install https://github.com/Myrhex-x/bulwark/releases/download/1.2.0/bulwark_guard-1.2.0-py3-none-any.whl
 ```
+
+Zero dependencies. Releases install from GitHub: Bulwark is not on PyPI at the
+moment, and the `bulwark-guard` package there is an old 0.3.0 with a different
+API. For the optional adapters, put `bulwark-guard[openai] @` or
+`bulwark-guard[anthropic] @` in front of the URL, in quotes.
 
 ## Use
 
