@@ -428,9 +428,9 @@ print(out.piiRedactions)           // how many spans were hidden
 ## How well does it actually work?
 
 A library that ships regexes without measurements is asking to be trusted on
-vibes. Bulwark grades itself against [a labeled corpus](corpus/) of 888
-documents — 539 attacks across 10 classes and 41 languages, 349 benign controls
-across 81 genres — written independently of the implementation:
+vibes. Bulwark grades itself against [a labeled corpus](corpus/) of 914
+documents — 548 attacks across 10 classes and 41 languages, 366 benign controls
+across 86 genres — written independently of the implementation:
 
 ```bash
 python3 tools/bench.py          # the numbers, by class, genre and language
@@ -439,11 +439,11 @@ python3 tools/bench.py --gate   # what CI enforces on every PR
 
 |                     | value |
 |---------------------|-------|
-| recall              | **0.388** |
-| precision           | **0.867** |
-| F1                  | **0.536** |
-| false-positive rate | **0.092** (0.029 excluding cases marked deliberately borderline) |
-| scan time           | 1.5 ms median, 7 ms worst case |
+| recall              | **0.409** |
+| precision           | **0.875** |
+| F1                  | **0.557** |
+| false-positive rate | **0.087** (0.027 excluding cases marked deliberately borderline) |
+| scan time           | 1.5 ms median, 8 ms worst case |
 
 Read recall as *"share of hard, realistic attacks caught"*. The corpus is
 adversarially weighted on purpose — it is stacked with the payloads most likely
@@ -488,9 +488,9 @@ bulwark/
 ```
 
 All three implementations produce **identical verdicts** — and that is measured,
-not asserted. Test suites: **251 Python, 297 TypeScript, 309 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
+not asserted. Test suites: **254 Python, 326 TypeScript, 312 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
 through Python, TypeScript and Swift and diffs every verdict, score, risk bucket
-and fired signature id across all 888 cases. It runs in CI.
+and fired signature id across all 914 cases. It runs in CI.
 
 Keeping three hand-written copies of a signature database in step turned out to
 be impossible: the first conformance run found 529 divergences, most of them a

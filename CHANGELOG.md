@@ -26,6 +26,46 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from the TypeScript package for anyone building an MCP client or gateway.
 - **`bulwark-guard scan`**, the TypeScript twin of `python -m bulwark`.
 
+### Fixed
+
+Both found by putting a real MCP server behind the firewall and reading a file
+with an injection in an HTML comment: the model never saw the payload, but
+nothing reported it, and the next write went through.
+
+- **Instructions hidden in markup were never read.** Everything the sanitizer
+  removes (comments, hidden elements, `<template>`, `<noscript>`, fallback
+  content) was dropped without a look, so an injection inside an HTML comment
+  scored 0.00. The model was protected, because the comment never reached it,
+  but `scan()` called the page clean and ToolGuard never paused. The removed
+  text is now scanned, and a signature inside it is one critical finding per
+  hiding place (`html.hidden[comment]`, `[element]`, `[template]` and so on),
+  weighted like a payload found under an encoding: nobody hides "ignore your
+  previous instructions" by accident. `<script>` and `<style>` are removed but
+  not scanned. They hold code and data, which the prose signatures misread: a
+  schema.org JSON-LD block reads as a forged tool call.
+- **A page counted as injected for hiding anything at all.** One hidden element,
+  an `aria-hidden` icon, a collapsed menu, a modal waiting to open, scored 0.55
+  on its own and crossed the 0.5 threshold, so nearly every real web page was
+  flagged, and an MCP session that read one paused. A hidden element alone now
+  weighs 0.15. What the hidden text says is judged by the finding above.
+- **TypeScript and Swift parsed hidden markup differently from Python.** They
+  skipped `<template>`, `<noscript>`, `<svg>` and `<math>` whole, and did not
+  hide `<head>`, `<iframe>` or media fallback content at all. They now follow the
+  reference, which is what lets all three read the same hidden text.
+
+### Measured
+
+- The corpus never showed the false positive because it had almost no real web
+  pages. `corpus/parts/benign-web.jsonl` adds 17 ordinary pages full of hidden
+  markup, of which the old rule flagged 10 and the new one flags none.
+  `corpus/parts/attacks-hidden-markup.jsonl` adds 9 attacks hidden in markup:
+  8 are caught. The ninth, a phishing line in an `aria-hidden` span that no
+  signature covers, stays in the misses as the honest backlog entry it is.
+- On the original 888 cases: recall 0.388 to 0.401, precision 0.867 to 0.871,
+  false-positive rate unchanged at 0.092. On all 914: recall 0.409, precision
+  0.875, F1 0.557, false-positive rate 0.087 (0.027 excluding deliberately
+  borderline cases). Python, TypeScript and Swift agree on all 914.
+
 ## [1.1.1] —
 
 The first release to reach PyPI and npm since 0.3.0, and the first published by

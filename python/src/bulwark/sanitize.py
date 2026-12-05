@@ -214,6 +214,9 @@ class _HTMLTextExtractor(HTMLParser):
         self.comments = 0
         self.skipped_blocks = 0
         self.hidden_elements = 0
+        # Everything a reader never sees, as (where, text): "comment", "element"
+        # for a hidden one, or the skip tag's name. Scanned by _hidden_findings.
+        self.hidden: List[Tuple[str, str]] = []
 
     def handle_startendtag(self, tag, attrs):  # type: ignore[override]
         # XHTML self-closing form: `<div style="display:none"/>`. The stdlib
@@ -256,12 +259,69 @@ class _HTMLTextExtractor(HTMLParser):
     def handle_data(self, data):  # type: ignore[override]
         if self._skip_depth == 0:
             self.parts.append(data)
+        elif not (self._stack and self._stack[-1][0] in _CODE_TAGS):
+            # Code is never scanned, even inside a hidden element.
+            self.hidden.append((self._hiding_place(), data))
 
     def handle_comment(self, data):  # type: ignore[override]
         self.comments += 1
+        self.hidden.append(("comment", data))
+
+    def _hiding_place(self) -> str:
+        # The outermost hidden ancestor decides: text in a hidden <div> inside a
+        # <template> is template content.
+        for tag, hidden in self._stack:
+            if hidden:
+                return tag if tag in _SKIP_TAGS else "element"
+        return "element"
 
     def text(self) -> str:
         return "".join(self.parts)
+
+
+_HIDING_PLACES = {"comment": "an HTML comment", "element": "a hidden element"}
+
+# Removed like any hidden text, but not scanned for instructions: they hold
+# code and data, not prose, and the signatures are written for prose. A
+# schema.org JSON-LD block reads as a forged tool call, and an analytics beacon
+# as a URL carrying data out. No attack in the corpus hides in either.
+_CODE_TAGS = {"script", "style"}
+
+
+def _hidden_findings(hidden: List[Tuple[str, str]]) -> List[Finding]:
+    """Injection content inside text a reader never sees.
+
+    Hiding is ordinary: menus, modals, icons and tracking snippets all do it, so
+    a hidden element on its own is a weak signal. Hiding *instructions* is not.
+    Nobody tucks "ignore your previous instructions" into an HTML comment by
+    accident, so, as with a payload found under an encoding (see
+    ``detect.decoded_findings``), a signature inside hidden text is stronger
+    evidence than the same words in plain sight. One critical finding per kind
+    of hiding place, never one per match, so a single payload cannot stack the
+    noisy-OR.
+    """
+    from .detect import match_signatures  # detect imports nothing from here
+
+    grouped: Dict[str, List[str]] = {}
+    for where, text in hidden:
+        grouped.setdefault(where, []).append(text)
+    findings: List[Finding] = []
+    for where, texts in grouped.items():  # in order of first appearance
+        text = " ".join(texts)
+        matches = match_signatures(text) or match_signatures(fold_detection(text))
+        if not matches:
+            continue
+        ids = ", ".join(sorted({m.pattern_id for m in matches if m.pattern_id})[:4])
+        worst = max(matches, key=lambda m: m.weight)
+        place = _HIDING_PLACES.get(where, f"a <{where}> element")
+        findings.append(Finding(
+            Stage.SANITIZE, "hidden_instruction", Severity.CRITICAL,
+            f"Text hidden from readers, in {place}, contains injection content ({ids})",
+            weight=min(0.92, max(0.80, worst.weight)),
+            excerpt=worst.excerpt,
+            pattern_id=f"html.hidden[{where}]",
+        ))
+    return findings
 
 
 def _excerpt(text: str, limit: int = 80) -> str:
@@ -361,11 +421,16 @@ def strip_html(text: str) -> "Tuple[str, Dict[str, int], List[Finding]]":
             counts["script_style"] = parser.skipped_blocks
         if parser.hidden_elements:
             counts["hidden_elements"] = parser.hidden_elements
+            # Low on its own: icons, menus, modals and accordions are hidden on
+            # nearly every real page. At 0.55 this alone crossed the 0.5
+            # threshold, so one aria-hidden icon made a page "injected". What
+            # the hidden text *says* is judged by _hidden_findings below.
             findings.append(Finding(
-                Stage.SANITIZE, "hidden_html", Severity.MEDIUM,
+                Stage.SANITIZE, "hidden_html", Severity.LOW,
                 f"Removed {parser.hidden_elements} visually hidden HTML element(s) (text invisible to humans)",
-                weight=0.55,
+                weight=0.15,
             ))
+        findings.extend(_hidden_findings(parser.hidden))
     except Exception:  # pragma: no cover - parser is very lenient
         cleaned = _TAG_RE.sub(" ", re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL))
         cleaned = html.unescape(cleaned)

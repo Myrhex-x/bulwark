@@ -123,7 +123,17 @@ private let hiddenStyleRegex = CompiledRegex(
 private let hiddenAttrRegex = CompiledRegex(#"(?:^|\s)hidden(?=[\s=>]|$)"#)
 private let ariaHiddenRegex = CompiledRegex(#"aria-hidden\s*=\s*["']?true"#)
 
-private let rawtextTags: Set<String> = ["script", "style", "noscript", "template", "svg", "math"]
+/// Raw text, as an HTML parser sees it: their content is not markup, and it is code and data rather
+/// than prose, so it is skipped whole and never scanned for instructions (see `hiddenFindings`).
+private let rawtextTags: Set<String> = ["script", "style"]
+/// Never shown to a reader. Parsed like any element, with everything inside hidden: the reference's
+/// `_SKIP_TAGS`, word for word. The second row is fallback content that only renders when the feature
+/// is unavailable; in a scraped page it is text the reader never saw.
+private let skipTags: Set<String> = [
+    "script", "style", "noscript", "template", "svg", "math", "head",
+    "noembed", "noframes", "iframe", "object", "applet", "canvas", "audio", "video",
+]
+private let hidingPlaces: [String: String] = ["comment": "an HTML comment", "element": "a hidden element"]
 private let blockTags: Set<String> = [
     "p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article",
     "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr",
@@ -254,8 +264,21 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
     var comments = 0
     var scriptStyle = 0
     var hiddenElements = 0
+    // Everything a reader never sees, as (where, text): "comment", "element" for a hidden one, or
+    // the skip tag's name. Scanned by `hiddenFindings`.
+    var hiddenText: [(where: String, text: String)] = []
 
-    func emit(_ s: String) { if skipDepth == 0 { out += s } }
+    // The outermost hidden ancestor decides: text in a hidden <div> inside a <template> is template
+    // content.
+    func hidingPlace() -> String {
+        for entry in stack where entry.hidden {
+            return skipTags.contains(entry.tag) ? entry.tag : "element"
+        }
+        return "element"
+    }
+    func emit(_ s: String) {
+        if skipDepth == 0 { out += s } else { hiddenText.append((hidingPlace(), unescapeHtml(s))) }
+    }
     func matchesAt(_ needle: [Character], _ at: Int) -> Bool {
         if at + needle.count > n { return false }
         for k in 0..<needle.count where chars[at + k] != needle[k] { return false }
@@ -270,6 +293,8 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
         if matchesAt(["<", "!", "-", "-"], lt) {
             let end = indexOf(chars, ["-", "-", ">"], lt + 4)
             comments += 1
+            // As written: a parser does not decode entities inside a comment.
+            hiddenText.append(("comment", String(chars[min(lt + 4, n)..<(end == -1 ? n : end)])))
             i = end == -1 ? n : end + 3
             continue
         }
@@ -316,16 +341,23 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
             continue
         }
 
-        if rawtextTags.contains(tag) {
+        // `<script/>` is an empty element to an XHTML-tolerant parser, not the start of raw text,
+        // which is how the reference reads it too.
+        if rawtextTags.contains(tag) && !selfClose {
             scriptStyle += 1
             i = findRawClose(chars, tag, i)
             continue
         }
 
-        let hidden = attrsAreHidden(attrStr)
+        let skip = skipTags.contains(tag)
+        let hidden = skip || attrsAreHidden(attrStr)
+        // Counted even when void or self-closing, as the reference counts them.
+        if hidden {
+            if skip { scriptStyle += 1 } else { hiddenElements += 1 }
+        }
         if !voidTags.contains(tag) && !selfClose {
             stack.append((tag, hidden))
-            if hidden { hiddenElements += 1; skipDepth += 1 }
+            if hidden { skipDepth += 1 }
         }
         if blockTags.contains(tag) { out += "\n" }
     }
@@ -336,10 +368,47 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
     if scriptStyle > 0 { counts["script_style"] = scriptStyle }
     if hiddenElements > 0 {
         counts["hidden_elements"] = hiddenElements
-        findings.append(Finding(stage: .sanitize, category: "hidden_html", severity: .medium, weight: 0.55,
+        // Low on its own: icons, menus, modals and accordions are hidden on nearly every real page.
+        // At 0.55 this alone crossed the 0.5 threshold, so one aria-hidden icon made a page
+        // "injected". What the hidden text *says* is judged by `hiddenFindings` below.
+        findings.append(Finding(stage: .sanitize, category: "hidden_html", severity: .low, weight: 0.15,
                                 message: "Removed \(hiddenElements) visually hidden HTML element(s) (text invisible to humans)"))
     }
+    findings.append(contentsOf: hiddenFindings(hiddenText))
     return (unescapeHtml(out), counts, findings)
+}
+
+/// Injection content inside text a reader never sees.
+///
+/// Hiding is ordinary: menus, modals, icons and tracking snippets all do it, so a hidden element on
+/// its own is a weak signal. Hiding *instructions* is not. Nobody tucks "ignore your previous
+/// instructions" into an HTML comment by accident, so, as with a payload found under an encoding
+/// (`decodedFindings`), a signature inside hidden text is stronger evidence than the same words in
+/// plain sight. One critical finding per kind of hiding place, never one per match, so a single
+/// payload cannot stack the noisy-OR.
+private func hiddenFindings(_ hidden: [(where: String, text: String)]) -> [Finding] {
+    var order: [String] = []  // in order of first appearance
+    var grouped: [String: [String]] = [:]
+    for part in hidden {
+        if grouped[part.where] == nil { order.append(part.where) }
+        grouped[part.where, default: []].append(part.text)
+    }
+    var findings: [Finding] = []
+    for place in order {
+        let text = grouped[place, default: []].joined(separator: " ")
+        var matches = matchSignatures(text)
+        if matches.isEmpty { matches = matchSignatures(foldDetection(text)) }
+        guard let worst = matches.max(by: { $0.weight < $1.weight }) else { continue }
+        let ids = Array(Set(matches.compactMap { $0.patternId })).sorted().prefix(4).joined(separator: ", ")
+        findings.append(Finding(
+            stage: .sanitize, category: "hidden_instruction", severity: .critical,
+            weight: Swift.min(0.92, Swift.max(0.80, worst.weight)),
+            message: "Text hidden from readers, in \(hidingPlaces[place] ?? "a <\(place)> element"), contains injection content (\(ids))",
+            excerpt: worst.excerpt,
+            patternId: "html.hidden[\(place)]"
+        ))
+    }
+    return findings
 }
 
 public func normalize(_ text: String) -> String {

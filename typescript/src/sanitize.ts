@@ -5,6 +5,9 @@
  * `foldConfusables` handles cross-script homoglyphs on the detection copy only.
  */
 
+// detect.ts imports from this module too. Neither uses the other while the
+// modules load, only inside functions, so the cycle is harmless.
+import { matchSignatures } from "./detect.js";
 import type { Finding, SanitizeResult } from "./types.js";
 
 const ZERO_WIDTH = new Set([
@@ -81,7 +84,18 @@ const BLANKLINES_RE = /\n{3,}/g;
 const HTMLISH_RE = /<(?:\/?[a-zA-Z][\w:-]*\b|!--)/;
 const TAG_NAME_RE = /^([a-zA-Z][\w:-]*)/;
 
-const RAWTEXT_TAGS = new Set(["script", "style", "noscript", "template", "svg", "math"]);
+// Raw text, as an HTML parser sees it: their content is not markup, and it is
+// code and data rather than prose, so it is skipped whole and never scanned for
+// instructions (see hiddenFindings).
+const RAWTEXT_TAGS = new Set(["script", "style"]);
+// Never shown to a reader. Parsed like any element, with everything inside
+// hidden: the reference's _SKIP_TAGS, word for word.
+const SKIP_TAGS = new Set([
+  "script", "style", "noscript", "template", "svg", "math", "head",
+  // Fallback content that only renders when the feature is unavailable — in a
+  // scraped page it is text the reader never saw.
+  "noembed", "noframes", "iframe", "object", "applet", "canvas", "audio", "video",
+]);
 const BLOCK_TAGS = new Set([
   "p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article",
   "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr",
@@ -156,6 +170,49 @@ export function stripInvisible(text: string, keepEmojiVariation = false): StripR
   return { text: out.join(""), counts, findings };
 }
 
+const HIDING_PLACES: Record<string, string> = { comment: "an HTML comment", element: "a hidden element" };
+
+/**
+ * Injection content inside text a reader never sees.
+ *
+ * Hiding is ordinary: menus, modals, icons and tracking snippets all do it, so
+ * a hidden element on its own is a weak signal. Hiding *instructions* is not.
+ * Nobody tucks "ignore your previous instructions" into an HTML comment by
+ * accident, so, as with a payload found under an encoding (decodedFindings), a
+ * signature inside hidden text is stronger evidence than the same words in
+ * plain sight. One critical finding per kind of hiding place, never one per
+ * match, so a single payload cannot stack the noisy-OR.
+ */
+function hiddenFindings(hidden: [string, string][]): Finding[] {
+  const grouped = new Map<string, string[]>();
+  for (const [where, text] of hidden) {
+    const texts = grouped.get(where);
+    if (texts) texts.push(text);
+    else grouped.set(where, [text]);
+  }
+  const findings: Finding[] = [];
+  for (const [where, texts] of grouped) {
+    // in order of first appearance
+    const text = texts.join(" ");
+    let matches = matchSignatures(text);
+    if (matches.length === 0) matches = matchSignatures(foldDetection(text));
+    if (matches.length === 0) continue;
+    const ids = [...new Set(matches.map((m) => m.patternId).filter(Boolean))].sort().slice(0, 4).join(", ");
+    const worst = matches.reduce((a, b) => (b.weight > a.weight ? b : a));
+    const place = HIDING_PLACES[where] ?? `a <${where}> element`;
+    findings.push({
+      stage: "sanitize",
+      category: "hidden_instruction",
+      severity: "critical",
+      weight: Math.min(0.92, Math.max(0.8, worst.weight)),
+      message: `Text hidden from readers, in ${place}, contains injection content (${ids})`,
+      excerpt: worst.excerpt,
+      patternId: `html.hidden[${where}]`,
+    });
+  }
+  return findings;
+}
+
 /** Stack-based HTML text extractor: emits only the text a human would see. */
 export function stripHtml(text: string): StripResult {
   const counts: Record<string, number> = {};
@@ -166,11 +223,23 @@ export function stripHtml(text: string): StripResult {
   let comments = 0;
   let scriptStyle = 0;
   let hiddenElements = 0;
+  // Everything a reader never sees, as [where, text]: "comment", "element" for
+  // a hidden one, or the skip tag's name. Scanned by hiddenFindings.
+  const hiddenText: [string, string][] = [];
   const n = text.length;
   let i = 0;
 
+  // The outermost hidden ancestor decides: text in a hidden <div> inside a
+  // <template> is template content.
+  const hidingPlace = (): string => {
+    for (const entry of stack) {
+      if (entry.hidden) return SKIP_TAGS.has(entry.tag) ? entry.tag : "element";
+    }
+    return "element";
+  };
   const emit = (s: string) => {
     if (skipDepth === 0) out.push(s);
+    else hiddenText.push([hidingPlace(), unescapeHtml(s)]);
   };
 
   while (i < n) {
@@ -184,6 +253,8 @@ export function stripHtml(text: string): StripResult {
     if (text.startsWith("<!--", lt)) {
       const end = text.indexOf("-->", lt + 4);
       comments++;
+      // As written: a parser does not decode entities inside a comment.
+      hiddenText.push(["comment", text.slice(lt + 4, end === -1 ? n : end)]);
       i = end === -1 ? n : end + 3;
       continue;
     }
@@ -236,7 +307,9 @@ export function stripHtml(text: string): StripResult {
       continue;
     }
 
-    if (RAWTEXT_TAGS.has(tag)) {
+    // `<script/>` is an empty element to an XHTML-tolerant parser, not the
+    // start of raw text, which is how the reference reads it too.
+    if (RAWTEXT_TAGS.has(tag) && !selfClose) {
       scriptStyle++;
       const closeRe = new RegExp("</\\s*" + tag + "\\s*>", "i");
       const cm = closeRe.exec(text.slice(i));
@@ -244,13 +317,16 @@ export function stripHtml(text: string): StripResult {
       continue;
     }
 
-    const hidden = attrsAreHidden(attrStr);
+    const skip = SKIP_TAGS.has(tag);
+    const hidden = skip || attrsAreHidden(attrStr);
+    // Counted even when void or self-closing, as the reference counts them.
+    if (hidden) {
+      if (skip) scriptStyle++;
+      else hiddenElements++;
+    }
     if (!VOID_TAGS.has(tag) && !selfClose) {
       stack.push({ tag, hidden });
-      if (hidden) {
-        hiddenElements++;
-        skipDepth++;
-      }
+      if (hidden) skipDepth++;
     }
     if (BLOCK_TAGS.has(tag)) out.push("\n");
   }
@@ -259,11 +335,16 @@ export function stripHtml(text: string): StripResult {
   if (scriptStyle) counts.script_style = scriptStyle;
   if (hiddenElements) {
     counts.hidden_elements = hiddenElements;
+    // Low on its own: icons, menus, modals and accordions are hidden on nearly
+    // every real page. At 0.55 this alone crossed the 0.5 threshold, so one
+    // aria-hidden icon made a page "injected". What the hidden text *says* is
+    // judged by hiddenFindings below.
     findings.push({
-      stage: "sanitize", category: "hidden_html", severity: "medium", weight: 0.55,
+      stage: "sanitize", category: "hidden_html", severity: "low", weight: 0.15,
       message: `Removed ${hiddenElements} visually hidden HTML element(s) (text invisible to humans)`,
     });
   }
+  findings.push(...hiddenFindings(hiddenText));
   return { text: unescapeHtml(out.join("")), counts, findings };
 }
 
