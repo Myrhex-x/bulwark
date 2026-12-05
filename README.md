@@ -2,7 +2,7 @@
 
 # 🛡️ Bulwark
 
-**An open-source safeguard against prompt injection in AI summarization.**
+**An open-source safeguard against prompt injection, for AI summarizers and agents.**
 
 When you ask an AI to summarize a web page, an email, a PDF, or a search result,
 you are feeding it **untrusted text**. That text can contain hidden instructions
