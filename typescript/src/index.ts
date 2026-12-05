@@ -141,4 +141,16 @@ export {
   type CheckCallOptions,
 } from "./toolguard.js";
 
+// ToolGuard at the Model Context Protocol's choke points. Pure message logic,
+// so it runs anywhere; the stdio relay behind `bulwark-guard mcp` is Node-only
+// and lives in src/mcp/stdio.ts, which this file never imports.
+export {
+  McpFirewall,
+  defaultMcpFirewallConfig,
+  type McpFirewallConfig,
+  type McpEvent,
+  type McpVerdict,
+  type McpAction,
+} from "./mcp/firewall.js";
+
 export { decodedFindings } from "./detect.js";

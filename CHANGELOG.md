@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **An MCP firewall: `bulwark-guard mcp -- <server command>`.** Runs any stdio
+  Model Context Protocol server behind ToolGuard, with no change to the server
+  or the client. It removes tools whose descriptions read as injections ("tool
+  poisoning") and reports tools whose definitions change mid-session ("rug
+  pulls"); checks `tools/call` arguments before the server sees them; fences
+  every text result as data, optionally redacting personal data; pauses calls
+  that act once a result carries an injection; and fences resources that carry
+  one. Risk comes from each tool's MCP annotations, read with the spec's
+  defaults, under the user's overrides. Everything else passes through as the
+  exact bytes it arrived as, so it works with every protocol revision from
+  2024-11-05 to 2026-07-28. Tested end to end against a fixture server and the
+  official filesystem server, none of whose 16 tool descriptions it flags; two
+  published poisoning payloads that never say "ignore your instructions" are
+  both caught, and pinned in the tests.
+- **`McpFirewall`**, the transport-agnostic logic behind the command, exported
+  from the TypeScript package for anyone building an MCP client or gateway.
+- **`bulwark-guard scan`**, the TypeScript twin of `python -m bulwark`.
+
 ## [1.1.1] —
 
 The first release to reach PyPI and npm since 0.3.0, and the first published by

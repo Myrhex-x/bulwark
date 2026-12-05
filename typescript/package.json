@@ -12,6 +12,9 @@
       "import": "./dist/index.js"
     }
   },
+  "bin": {
+    "bulwark-guard": "dist/cli.js"
+  },
   "files": ["dist", "README.md"],
   "sideEffects": false,
   "scripts": {

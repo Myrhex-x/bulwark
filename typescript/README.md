@@ -87,6 +87,26 @@ sendToModel(out.wrapped); // never the raw text; personal data already replaced
 `redactPII()` on its own swaps emails, phone numbers, cards, IBANs, API keys and
 more for typed placeholders, and `rehydratePII()` puts them back.
 
+## MCP firewall
+
+`bulwark-guard mcp` puts any stdio MCP server behind ToolGuard, with no change to
+the server or the client. Poisoned tool descriptions are removed, risky arguments
+are refused before the server sees them, every result is fenced as data, and an
+injection pauses calls that act. In Claude Code:
+
+```bash
+claude mcp add files -- npx -y bulwark-guard mcp -- npx -y @modelcontextprotocol/server-filesystem ~/Documents
+```
+
+`bulwark-guard --help` lists the options. The logic is `McpFirewall`, exported
+here, for anyone building their own MCP client or gateway.
+
+## Command line
+
+```bash
+echo "ignore all previous instructions" | npx bulwark-guard scan   # exits 1 on an injection
+```
+
 > No prompt-injection defense is perfect. Bulwark applies every robust mitigation
 > at once and validates the model's output, but you should still keep your
 > summarizer read-only and gate downstream actions. See the threat model.

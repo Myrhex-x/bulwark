@@ -317,6 +317,66 @@ consenting to a request reaching the address the injection asked for.
 
 ---
 
+## MCP firewall: put any MCP server behind Bulwark
+
+Most agents reach their tools through the
+[Model Context Protocol](https://modelcontextprotocol.io). `bulwark-guard mcp`
+runs any stdio MCP server behind ToolGuard, with no change to the server or the
+client: the client starts Bulwark, and Bulwark starts the server. (From 1.2.0;
+the npm package before it has no command.)
+
+Claude Code:
+
+```bash
+claude mcp add files -- npx -y bulwark-guard mcp -- npx -y @modelcontextprotocol/server-filesystem ~/Documents
+```
+
+Claude Desktop, Cursor, and anything else that reads an `mcpServers` file:
+
+```json
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": ["-y", "bulwark-guard", "mcp", "--",
+               "npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/me/Documents"]
+    }
+  }
+}
+```
+
+What it does at each point of the protocol:
+
+| Where | What Bulwark does |
+|---|---|
+| `tools/list` | Removes a tool whose description reads as an injection ("tool poisoning"), and reports a tool whose definition changes after it was first listed (a "rug pull"). |
+| `tools/call`, going out | Checks the arguments before the server sees them: exfiltration URLs, private and cloud-metadata hosts, credentials in URLs, invisible-Unicode smuggling, call rate and loops. A refused call is answered with a tool error that tells the model why. |
+| `tools/call`, coming back | Scans every text result, optionally redacts personal data, and fences it as data before the model sees it. |
+| After an injection | Pauses every call that acts (anything not marked read-only and local by the server's own annotations) until the server is restarted, and refuses any request to a host the injection named. |
+| `resources/read` | Scans, and fences a resource that carries an injection. |
+
+Anything else passes through as the exact bytes it arrived as. Bulwark's notes go
+to stderr, which is where MCP clients keep a server's log, and `--log file.jsonl`
+keeps an audit trail.
+
+Options: `--taint block|warn|off`, `--redact-pii`, `--allow-private-hosts`,
+`--poisoned-tools drop|warn`, `--changed-tools drop|warn`,
+`--risk <tool>=<read_only|navigate|write|destructive>` (`*` wildcards), `--log`,
+`--quiet`. `bulwark-guard --help` explains each.
+
+Measured on real tool descriptions: two published tool-poisoning payloads that
+never say "ignore your instructions" are both caught (they are pinned in the
+tests), and none of the official filesystem server's 16 tools is flagged. Current limits: stdio servers
+only (not remote HTTP ones yet); each server is guarded on its own, so an
+injection read through one server does not yet pause another; and resuming means
+restarting the server, until clients' support for asking the user mid-call
+settles.
+
+The logic itself is `McpFirewall`, exported from the TypeScript package with no
+Node dependencies, for anyone building their own MCP client or gateway.
+
+---
+
 ## Rampart — redact sensitive values before the model sees them
 
 The layers above stop a hostile page from steering your model. **Rampart** handles
