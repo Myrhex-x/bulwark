@@ -123,6 +123,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Reading HTML takes linear time, whatever the page holds.** The first
+  version of the tokenizer above recovered from a tag cut off by the end of the
+  input by reading on from the next `>`, which re-read the rest once per tag:
+  24 KB of `<a ` took 18 seconds, and the 200,000-character cap still allowed
+  about twenty minutes. Released 1.2.0 is exposed the same way through Python's
+  own parser on a Python without the CVE-2025-6069 fix, such as the 3.9.6 macOS
+  ships (4 seconds for the same 24 KB, quadrupling with each doubling). Now a
+  cut-off tag swallows the rest, as in a browser, every search moves forward
+  and remembers its last result, and the extractor no longer walks its stack
+  for each piece of text or end tag. Eight such inputs of 100 to 250 KB are
+  timed by the tests in all three languages. See
+  [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md), finding 8.
 - **Hidden text is cleaned before it is read**, as visible text always was. A
   zero-width space or a soft hyphen inside an HTML comment, a hidden element
   or an attribute split a trigger word for the signatures and never for a
@@ -160,9 +172,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   The fix is one small tokenizer after the HTML5 one (`htmltok`), written line
   for line in all three. Where a browser and a lenient parser part ways it
-  follows the browser, with two exceptions on the side of reading more: a tag
-  cut off by the end of the input is read as text, and `<script/>` stays an
-  empty element. On 1,782 texts (the corpus, the held-out split, the outside
+  follows the browser, with one exception on the side of reading more:
+  `<script/>` stays an empty element. A tag cut off by the end of the input
+  swallows the rest, as in a browser, and the rest is scanned as hidden text,
+  its markup taken out (`html.hidden[unclosed]`). On 1,782 texts (the corpus, the held-out split, the outside
   dataset and 46 edge cases) the three now agree on every field, the extracted
   text included; before, they disagreed on 8 of the 10 probes that found these
   bugs. Of the reference's own results, one held-out case moved, in the length

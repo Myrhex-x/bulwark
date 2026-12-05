@@ -118,6 +118,24 @@ identity reassignment, "email this to…", forged `Human:` turns, etc.).
 red-team corpus asserts **100% recall** on 22 attacks and **0% false positives**
 on 15 benign texts, so future changes can't silently regress either direction.
 
+### 8. Quadratic time reading HTML — *fixed*
+**Severity: Medium (DoS).** Reading HTML has to take time linear in the input,
+or a crafted page holds up the scan. The first version of the shared HTML
+tokenizer (never released) recovered from a tag cut off by the end of the input
+by reading on from the next `>`, which re-read the rest of the input once per
+tag: 24 KB of `<a ` took 18 seconds, and the 200,000-character cap still
+allowed about twenty minutes. Released 1.2.0 is exposed the same way through
+Python's own parser on a Python without the CVE-2025-6069 fix, such as the
+3.9.6 macOS ships (4 seconds for the same 24 KB, quadrupling with each
+doubling); its TypeScript and Swift readers were not.
+
+**Fix:** a tag cut off by the end of the input swallows the rest, as it does in
+a browser (and in CPython since that fix), and the rest is scanned as hidden
+text. Every search in the tokenizer moves forward and remembers its last
+result, and the extractor keeps its hiding places and open-tag counts as it goes
+instead of walking its stack. Tests in all three languages time eight such
+inputs of 100 to 250 KB.
+
 ## Known residual risk (unchanged, by design)
 
 - A novel, model-specific jailbreak written in ordinary prose can still cause a

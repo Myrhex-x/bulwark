@@ -25,7 +25,8 @@ canonicalize text so detection can't be evaded with look-alikes.
   `ignore`) to ASCII for the **detection copy only** — the model-facing text is
   left intact so legitimate non-Latin content and numerals are never corrupted.
 - HTML is read by **one small tokenizer after the HTML5 one** (`htmltok`),
-  written line for line in Python, TypeScript and Swift, so the three read a
+  written line for line in Python, TypeScript and Swift, in time linear in
+  the input whatever it holds, so the three read a
   page identically and as a browser does: a quoted value may hold `>`, a
   repeated attribute is ignored, comments end at `-->` or `--!>`, `<?…>` and
   `<!…>` are bogus comments, and every HTML5 character reference is decoded

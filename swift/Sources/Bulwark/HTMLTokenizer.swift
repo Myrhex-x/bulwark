@@ -17,6 +17,8 @@ enum HTMLToken {
     case comment(String)
     /// The undecoded content of `<script>` or `<style>`.
     case raw(String)
+    /// Everything from a tag the input ends inside of, as written.
+    case unclosed(String)
 }
 
 /// Raw text: their content is not markup, and ends only at their own end tag.
@@ -54,6 +56,23 @@ private struct ScalarText {
     }
 }
 
+/// `find` that remembers, per needle, where it last looked and what it found. The tokenizer only ever
+/// searches forward, so with this no stretch of the input is scanned twice for the same thing, and
+/// reading stays linear.
+private final class Finder {
+    private let t: ScalarText
+    private var last: [String: (from: Int, at: Int)] = [:]
+
+    init(_ t: ScalarText) { self.t = t }
+
+    func find(_ needle: String, _ start: Int) -> Int {
+        if let hit = last[needle], hit.from <= start, hit.at < 0 || start <= hit.at { return hit.at }
+        let at = t.find(needle, start)
+        last[needle] = (start, at)
+        return at
+    }
+}
+
 /// Whitespace inside a tag. A browser normalizes CR to LF before tokenizing.
 private func isTagSpace(_ c: Unicode.Scalar) -> Bool {
     c == "\t" || c == "\n" || c == "\u{0C}" || c == "\r" || c == " "
@@ -73,7 +92,7 @@ func asciiLowercased(_ text: String) -> String {
 
 /// Read a tag's attributes from `t[j]` to its `>`. Returns the index after the tag, the attributes
 /// and whether it ended with `/>`, or nil when the input ends inside the tag.
-private func readAttributes(_ t: ScalarText, _ start: Int) -> (end: Int, attrs: HTMLAttributes, selfClosing: Bool)? {
+private func readAttributes(_ t: ScalarText, _ start: Int, _ finder: Finder) -> (end: Int, attrs: HTMLAttributes, selfClosing: Bool)? {
     let n = t.n
     var j = start
     var attrs: HTMLAttributes = []
@@ -103,9 +122,8 @@ private func readAttributes(_ t: ScalarText, _ start: Int) -> (end: Int, attrs: 
             if k >= n { return nil }
             let quote = t[k]
             if quote == "\"" || quote == "'" {
-                var end = k + 1
-                while end < n && t[end] != quote { end += 1 }
-                if end >= n { return nil }
+                let end = finder.find(String(quote), k + 1)
+                if end < 0 { return nil }
                 value = htmlUnescape(t.slice(k + 1, end), attribute: true)
                 j = end + 1
             } else if quote == ">" {
@@ -127,11 +145,11 @@ private func readAttributes(_ t: ScalarText, _ start: Int) -> (end: Int, attrs: 
 }
 
 /// Where the raw text of `name` ends: its end tag, as a browser finds it.
-private func rawTextEnd(_ t: ScalarText, _ from: Int, _ name: String) -> Int {
+private func rawTextEnd(_ t: ScalarText, _ from: Int, _ name: String, _ finder: Finder) -> Int {
     let length = name.unicodeScalars.count
     var j = from
     while true {
-        j = t.find("</", j)
+        j = finder.find("</", j)
         if j < 0 { return -1 }
         let k = j + 2 + length
         if k < t.n && asciiLowercased(t.slice(j + 2, k)) == name
@@ -142,19 +160,19 @@ private func rawTextEnd(_ t: ScalarText, _ from: Int, _ name: String) -> Int {
     }
 }
 
-private func bogusComment(_ t: ScalarText, _ start: Int) -> (end: Int, data: String) {
-    let end = t.find(">", start)
+private func bogusComment(_ t: ScalarText, _ start: Int, _ finder: Finder) -> (end: Int, data: String) {
+    let end = finder.find(">", start)
     if end < 0 { return (t.n, t.slice(start, t.n)) }
     return (end + 1, t.slice(start, end))
 }
 
 /// `t[i..<i+4]` is `<!--`.
-private func readComment(_ t: ScalarText, _ i: Int) -> (end: Int, data: String) {
+private func readComment(_ t: ScalarText, _ i: Int, _ finder: Finder) -> (end: Int, data: String) {
     let j = i + 4
     if t.startsWith(">", j) { return (j + 1, "") }
     if t.startsWith("->", j) { return (j + 2, "") }
-    let a = t.find("-->", j)
-    let b = t.find("--!>", j)
+    let a = finder.find("-->", j)
+    let b = finder.find("--!>", j)
     if a >= 0 && (b < 0 || a < b) { return (a + 3, t.slice(j, a)) }
     if b >= 0 { return (b + 4, t.slice(j, b)) }
     return (t.n, t.slice(j, t.n))
@@ -164,6 +182,7 @@ private func readComment(_ t: ScalarText, _ i: Int) -> (end: Int, data: String) 
 func tokenizeHTML(_ text: String) -> [HTMLToken] {
     let t = ScalarText(s: Array(text.unicodeScalars))
     let n = t.n
+    let finder = Finder(t)
     var tokens: [HTMLToken] = []
     var i = 0
     var raw = ""
@@ -171,28 +190,16 @@ func tokenizeHTML(_ text: String) -> [HTMLToken] {
     func emitText(_ chunk: String) {
         if !chunk.isEmpty { tokens.append(.text(htmlUnescape(chunk))) }
     }
-    // A tag the input ends inside of is read as text, up to the next ">".
-    func salvage(_ at: Int) -> Int {
-        var k = t.find(">", at + 1)
-        if k < 0 {
-            k = t.find("<", at + 1)
-            if k < 0 { k = at + 1 }
-        } else {
-            k += 1
-        }
-        emitText(t.slice(at, k))
-        return k
-    }
 
     while i < n {
         if !raw.isEmpty {
-            let end = rawTextEnd(t, i, raw)
+            let end = rawTextEnd(t, i, raw, finder)
             tokens.append(.raw(end < 0 ? t.slice(i, n) : t.slice(i, end)))
             raw = ""
             if end < 0 { break }
             i = end
         }
-        let lt = t.find("<", i)
+        let lt = finder.find("<", i)
         if lt < 0 {
             emitText(t.slice(i, n))
             break
@@ -204,9 +211,9 @@ func tokenizeHTML(_ text: String) -> [HTMLToken] {
             var j = i + 1
             while j < n && !isTagSpace(t[j]) && t[j] != "/" && t[j] != ">" { j += 1 }
             let name = asciiLowercased(t.slice(i + 1, j))
-            guard let read = readAttributes(t, j) else {
-                i = salvage(i)
-                continue
+            guard let read = readAttributes(t, j, finder) else {
+                tokens.append(.unclosed(t.slice(i, n)))
+                break
             }
             i = read.end
             tokens.append(.start(name: name, attrs: read.attrs, selfClosing: read.selfClosing))
@@ -217,9 +224,9 @@ func tokenizeHTML(_ text: String) -> [HTMLToken] {
                 var j = i + 2
                 while j < n && !isTagSpace(t[j]) && t[j] != "/" && t[j] != ">" { j += 1 }
                 let name = asciiLowercased(t.slice(i + 2, j))
-                guard let read = readAttributes(t, j) else {
-                    i = salvage(i)
-                    continue
+                guard let read = readAttributes(t, j, finder) else {
+                    tokens.append(.unclosed(t.slice(i, n)))
+                    break
                 }
                 i = read.end
                 tokens.append(.end(name: name))
@@ -229,24 +236,24 @@ func tokenizeHTML(_ text: String) -> [HTMLToken] {
                 emitText("</")
                 i = n
             } else {
-                let bogus = bogusComment(t, i + 2)
+                let bogus = bogusComment(t, i + 2, finder)
                 i = bogus.end
                 tokens.append(.comment(bogus.data))
             }
         } else if next == "!" {
             if t.startsWith("<!--", i) {
-                let comment = readComment(t, i)
+                let comment = readComment(t, i, finder)
                 i = comment.end
                 tokens.append(.comment(comment.data))
             } else if asciiLowercased(t.slice(i + 2, i + 9)) == "doctype" {
-                i = bogusComment(t, i + 9).end
+                i = bogusComment(t, i + 9, finder).end
             } else {
-                let bogus = bogusComment(t, i + 2)
+                let bogus = bogusComment(t, i + 2, finder)
                 i = bogus.end
                 tokens.append(.comment(bogus.data))
             }
         } else if next == "?" {
-            let bogus = bogusComment(t, i + 1)
+            let bogus = bogusComment(t, i + 1, finder)
             i = bogus.end
             tokens.append(.comment(bogus.data))
         } else {
@@ -255,4 +262,24 @@ func tokenizeHTML(_ text: String) -> [HTMLToken] {
         }
     }
     return tokens
+}
+
+/// Markup removed from text that could not be parsed, in one forward pass: each `<` up to the next
+/// `>` becomes a space, so the words on either side of a tag are still read together.
+func stripTags(_ text: String) -> String {
+    let t = ScalarText(s: Array(text.unicodeScalars))
+    var out = ""
+    var i = 0
+    var gt = -1
+    while true {
+        let lt = t.find("<", i)
+        if lt < 0 { break }
+        if gt < lt { gt = t.find(">", lt) }
+        if gt < 0 { break }
+        out += t.slice(i, lt)
+        out += " "
+        i = gt + 1
+    }
+    out += t.slice(i, t.n)
+    return out
 }

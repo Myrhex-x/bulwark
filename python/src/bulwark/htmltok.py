@@ -22,10 +22,18 @@ This is a small tokenizer after the HTML5 one, written three times line for
 line, so the three read a page the same way and read it as a browser would:
 quoted values may hold ``>``, a repeated attribute is ignored (the first one
 wins), comments end at ``-->`` or ``--!>``, and ``<?...>``, ``<!...>`` and
-``</3...>`` are bogus comments. Two departures, both on the side of reading
-more: a tag cut off by the end of the input is read as text, as far as the
-next ``>``, where a browser would drop it; and ``<script/>`` is an empty
-element, where a browser would read everything after it as script.
+``</3...>`` are bogus comments. A tag the input ends inside of swallows the
+rest, as in a browser, and the rest comes back as an ``unclosed`` token so it
+can still be read. One departure, on the side of reading more: ``<script/>``
+is an empty element, where a browser would read everything after it as
+script.
+
+It runs in linear time, whatever the input. The first version recovered from
+a tag cut off by the end of the input by reading on from the next ``>``, which
+re-read the rest of the input once per tag: 24 KB of ``<a `` took eighteen
+seconds. (The standard library's parser had the same flaw until the 2025 fix
+for CVE-2025-6069.) Now nothing is read twice: every search moves forward, and
+remembers where it last found its target.
 
 Tokens are tuples:
 
@@ -35,6 +43,8 @@ Tokens are tuples:
 * ``("end", name)``
 * ``("comment", data)``
 * ``("raw", data)``, the undecoded content of ``<script>`` or ``<style>``
+* ``("unclosed", data)``, everything from a tag the input ends inside of, as
+  written
 """
 
 from __future__ import annotations
@@ -126,7 +136,26 @@ def unescape(text: str, attribute: bool = False) -> str:
     return _CHARREF.sub(ref, text)
 
 
-def _attributes(s: str, j: int, n: int) -> Optional[Tuple[int, Attrs, bool]]:
+class _Finder:
+    """``str.find`` that remembers, per needle, where it last looked and what it
+    found. The tokenizer only ever searches forward, so with this no stretch of
+    the input is scanned twice for the same thing: a comment's search for
+    ``--!>`` that runs past its ``-->`` is not repeated for the next comment."""
+
+    def __init__(self, s: str) -> None:
+        self.s = s
+        self.last: Dict[str, Tuple[int, int]] = {}
+
+    def find(self, needle: str, start: int) -> int:
+        hit = self.last.get(needle)
+        if hit is not None and hit[0] <= start and (hit[1] < 0 or start <= hit[1]):
+            return hit[1]
+        at = self.s.find(needle, start)
+        self.last[needle] = (start, at)
+        return at
+
+
+def _attributes(s: str, j: int, n: int, find: _Finder) -> Optional[Tuple[int, Attrs, bool]]:
     """Read a tag's attributes from ``s[j]`` to its ``>``.
 
     Returns the index after the tag, the attributes and whether it ended with
@@ -167,7 +196,7 @@ def _attributes(s: str, j: int, n: int) -> Optional[Tuple[int, Attrs, bool]]:
                 return None
             quote = s[k]
             if quote == '"' or quote == "'":
-                end = s.find(quote, k + 1)
+                end = find.find(quote, k + 1)
                 if end < 0:
                     return None
                 value = unescape(s[k + 1:end], attribute=True)
@@ -187,11 +216,11 @@ def _attributes(s: str, j: int, n: int) -> Optional[Tuple[int, Attrs, bool]]:
             attrs.append((name, value))
 
 
-def _raw_end(s: str, i: int, n: int, name: str) -> int:
+def _raw_end(s: str, i: int, n: int, name: str, find: _Finder) -> int:
     """Where the raw text of ``name`` ends: its end tag, as a browser finds it."""
     j = i
     while True:
-        j = s.find("</", j)
+        j = find.find("</", j)
         if j < 0:
             return -1
         k = j + 2 + len(name)
@@ -200,22 +229,22 @@ def _raw_end(s: str, i: int, n: int, name: str) -> int:
         j += 2
 
 
-def _bogus_comment(s: str, start: int, n: int) -> Tuple[int, str]:
-    end = s.find(">", start)
+def _bogus_comment(s: str, start: int, n: int, find: _Finder) -> Tuple[int, str]:
+    end = find.find(">", start)
     if end < 0:
         return n, s[start:]
     return end + 1, s[start:end]
 
 
-def _comment(s: str, i: int, n: int) -> Tuple[int, str]:
+def _comment(s: str, i: int, n: int, find: _Finder) -> Tuple[int, str]:
     """``s[i:i+4]`` is ``<!--``."""
     j = i + 4
     if s.startswith(">", j):
         return j + 1, ""
     if s.startswith("->", j):
         return j + 2, ""
-    a = s.find("-->", j)
-    b = s.find("--!>", j)
+    a = find.find("-->", j)
+    b = find.find("--!>", j)
     if a >= 0 and (b < 0 or a < b):
         return a + 3, s[j:a]
     if b >= 0:
@@ -229,6 +258,7 @@ def tokenize(s: str) -> List[Token]:
     n = len(s)
     i = 0
     raw = ""
+    find = _Finder(s)
 
     def text(chunk: str) -> None:
         if chunk:
@@ -236,13 +266,13 @@ def tokenize(s: str) -> List[Token]:
 
     while i < n:
         if raw:
-            end = _raw_end(s, i, n, raw)
+            end = _raw_end(s, i, n, raw, find)
             tokens.append(("raw", s[i:] if end < 0 else s[i:end]))
             raw = ""
             if end < 0:
                 break
             i = end
-        lt = s.find("<", i)
+        lt = find.find("<", i)
         if lt < 0:
             text(s[i:])
             break
@@ -254,10 +284,10 @@ def tokenize(s: str) -> List[Token]:
             while j < n and s[j] not in _WS and s[j] not in "/>":
                 j += 1
             name = ascii_lower(s[i + 1:j])
-            read = _attributes(s, j, n)
+            read = _attributes(s, j, n, find)
             if read is None:
-                i = _salvage(s, i, n, text)
-                continue
+                tokens.append(("unclosed", s[i:]))
+                break
             i, attrs, self_closing = read
             tokens.append(("start", name, attrs, self_closing))
             if name in RAW_TEXT and not self_closing:
@@ -269,10 +299,10 @@ def tokenize(s: str) -> List[Token]:
                 while j < n and s[j] not in _WS and s[j] not in "/>":
                     j += 1
                 name = ascii_lower(s[i + 2:j])
-                read = _attributes(s, j, n)
+                read = _attributes(s, j, n, find)
                 if read is None:
-                    i = _salvage(s, i, n, text)
-                    continue
+                    tokens.append(("unclosed", s[i:]))
+                    break
                 i = read[0]
                 tokens.append(("end", name))
             elif after == ">":
@@ -281,19 +311,19 @@ def tokenize(s: str) -> List[Token]:
                 text("</")
                 i = n
             else:
-                i, data = _bogus_comment(s, i + 2, n)
+                i, data = _bogus_comment(s, i + 2, n, find)
                 tokens.append(("comment", data))
         elif nxt == "!":
             if s.startswith("<!--", i):
-                i, data = _comment(s, i, n)
+                i, data = _comment(s, i, n, find)
                 tokens.append(("comment", data))
             elif ascii_lower(s[i + 2:i + 9]) == "doctype":
-                i, _ = _bogus_comment(s, i + 9, n)
+                i, _ = _bogus_comment(s, i + 9, n, find)
             else:
-                i, data = _bogus_comment(s, i + 2, n)
+                i, data = _bogus_comment(s, i + 2, n, find)
                 tokens.append(("comment", data))
         elif nxt == "?":
-            i, data = _bogus_comment(s, i + 1, n)
+            i, data = _bogus_comment(s, i + 1, n, find)
             tokens.append(("comment", data))
         else:
             text("<")
@@ -301,14 +331,23 @@ def tokenize(s: str) -> List[Token]:
     return tokens
 
 
-def _salvage(s: str, i: int, n: int, text) -> int:
-    """A tag the input ends inside of is read as text, up to the next ``>``."""
-    k = s.find(">", i + 1)
-    if k < 0:
-        k = s.find("<", i + 1)
-        if k < 0:
-            k = i + 1
-    else:
-        k += 1
-    text(s[i:k])
-    return k
+def strip_tags(s: str) -> str:
+    """Markup removed from text that could not be parsed, in one forward pass:
+    each ``<`` up to the next ``>`` becomes a space, so the words on either
+    side of a tag are still read together."""
+    out: List[str] = []
+    i = 0
+    gt = -1
+    while True:
+        lt = s.find("<", i)
+        if lt < 0:
+            break
+        if gt < lt:
+            gt = s.find(">", lt)
+        if gt < 0:
+            break
+        out.append(s[i:lt])
+        out.append(" ")
+        i = gt + 1
+    out.append(s[i:])
+    return "".join(out)

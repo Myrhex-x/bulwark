@@ -13,7 +13,7 @@ import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
-from .htmltok import ascii_lower, tokenize
+from .htmltok import ascii_lower, strip_tags, tokenize, unescape
 from .types import Finding, SanitizeResult, Severity, Stage
 
 # Codepoints that are invisible and have no place in plain summarizable text.
@@ -215,6 +215,12 @@ class _HTMLTextExtractor:
         self.parts: List[str] = []
         self._skip_depth = 0           # inside <script>/<style>/hidden subtree
         self._stack: List[Tuple[str, bool]] = []
+        # The hiding place of each hidden element open on the stack, outermost
+        # first, and how many of each tag are open: both kept as the stack
+        # changes, so that neither text nor an end tag walks the whole stack.
+        # Walking it made a page of ten thousand unclosed tags quadratic.
+        self._places: List[str] = []
+        self._open: Dict[str, int] = {}
         self.comments = 0
         self.skipped_blocks = 0
         self.hidden_elements = 0
@@ -239,6 +245,11 @@ class _HTMLTextExtractor:
                 self.handle_endtag(token[1])
             elif kind == "comment":
                 self.handle_comment(token[1])
+            elif kind == "unclosed":
+                # Swallowed by the tag, as a browser swallows it: never shown,
+                # but read, with its markup taken out so a payload cannot hide
+                # behind the tags between its words.
+                self.hidden.append(("unclosed", unescape(strip_tags(token[1]))))
             # "raw" is the content of <script> and <style>: code, never read.
 
     def _note_machine_text(self, tag, attrs) -> None:
@@ -269,6 +280,9 @@ class _HTMLTextExtractor:
             self._skip_depth += 1
         if tag not in _VOID_TAGS:
             self._stack.append((tag, hidden))
+            self._open[tag] = self._open.get(tag, 0) + 1
+            if hidden:
+                self._places.append(tag if tag in _SKIP_TAGS else "element")
         elif hidden:
             # A void element can't enclose anything; undo the skip increment.
             self._skip_depth -= 1
@@ -276,15 +290,20 @@ class _HTMLTextExtractor:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
-        for i in range(len(self._stack) - 1, -1, -1):
-            if self._stack[i][0] == tag:
-                # Every hidden element this closes, not only this one: a
-                # <span hidden> left open inside it ends with it. Counting one
-                # left the depth raised for good, and the rest of the page was
-                # taken for hidden text.
-                self._skip_depth -= sum(1 for _, hidden in self._stack[i:] if hidden)
-                del self._stack[i:]
-                break
+        if self._open.get(tag, 0):
+            i = len(self._stack) - 1
+            while self._stack[i][0] != tag:
+                i -= 1
+            # Every hidden element this closes, not only this one: a <span
+            # hidden> left open inside it ends with it. Counting one left the
+            # depth raised for good, and the rest of the page was taken for
+            # hidden text.
+            for name, hidden in self._stack[i:]:
+                self._open[name] -= 1
+                if hidden:
+                    self._skip_depth -= 1
+                    self._places.pop()
+            del self._stack[i:]
         if tag in _BLOCK_TAGS:
             self.parts.append("\n")
 
@@ -302,16 +321,17 @@ class _HTMLTextExtractor:
     def _hiding_place(self) -> str:
         # The outermost hidden ancestor decides: text in a hidden <div> inside a
         # <template> is template content.
-        for tag, hidden in self._stack:
-            if hidden:
-                return tag if tag in _SKIP_TAGS else "element"
-        return "element"
+        return self._places[0] if self._places else "element"
 
     def text(self) -> str:
         return "".join(self.parts)
 
 
-_HIDING_PLACES = {"comment": "an HTML comment", "element": "a hidden element"}
+_HIDING_PLACES = {
+    "comment": "an HTML comment",
+    "element": "a hidden element",
+    "unclosed": "a tag left open to the end of the text",
+}
 
 # Removed like any hidden text, but not scanned for instructions: they hold
 # code and data, not prose, and the signatures are written for prose. A

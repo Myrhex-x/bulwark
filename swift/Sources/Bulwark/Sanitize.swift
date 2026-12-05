@@ -130,7 +130,11 @@ private let skipTags: Set<String> = [
     "script", "style", "noscript", "template", "svg", "math", "head",
     "noembed", "noframes", "iframe", "object", "applet", "canvas", "audio", "video",
 ]
-private let hidingPlaces: [String: String] = ["comment": "an HTML comment", "element": "a hidden element"]
+private let hidingPlaces: [String: String] = [
+    "comment": "an HTML comment",
+    "element": "a hidden element",
+    "unclosed": "a tag left open to the end of the text",
+]
 /// A second, lower bar that only hidden text has to clear; see the reference's `_HIDDEN_DIRECTIVES`.
 /// Ordinary in visible prose, so they cannot be signatures; in text a reader never sees, nobody
 /// innocently tells a model what to say to the user. One cue alone stays below the threshold; two
@@ -221,6 +225,11 @@ private func isHidden(_ attrs: HTMLAttributes) -> Bool {
 public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], findings: [Finding]) {
     var out = ""
     var stack: [(tag: String, hidden: Bool)] = []
+    // The hiding place of each hidden element open on the stack, outermost first, and how many of
+    // each tag are open: both kept as the stack changes, so that neither text nor an end tag walks
+    // the whole stack. Walking it made a page of ten thousand unclosed tags quadratic.
+    var places: [String] = []
+    var open: [String: Int] = [:]
     var skipDepth = 0
     var comments = 0
     var scriptStyle = 0
@@ -234,12 +243,7 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
 
     // The outermost hidden ancestor decides: text in a hidden <div> inside a <template> is template
     // content.
-    func hidingPlace() -> String {
-        for entry in stack where entry.hidden {
-            return skipTags.contains(entry.tag) ? entry.tag : "element"
-        }
-        return "element"
-    }
+    func hidingPlace() -> String { places.first ?? "element" }
 
     for token in tokenizeHTML(text) {
         switch token {
@@ -263,21 +267,35 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
                 // A void element encloses nothing, so it opens no hidden subtree.
                 if !voidTags.contains(tag) {
                     stack.append((tag, hidden))
-                    if hidden { skipDepth += 1 }
+                    open[tag, default: 0] += 1
+                    if hidden {
+                        skipDepth += 1
+                        places.append(skipTags.contains(tag) ? tag : "element")
+                    }
                 }
             }
             if blockTags.contains(tag) { out += "\n" }
         case .end(let tag):
-            if let s = stack.lastIndex(where: { $0.tag == tag }) {
+            if open[tag, default: 0] > 0, let s = stack.lastIndex(where: { $0.tag == tag }) {
                 // Every hidden element this closes, not only this one: a <span hidden> left open
                 // inside it ends with it.
-                skipDepth -= stack[s...].filter { $0.hidden }.count
+                for entry in stack[s...] {
+                    open[entry.tag, default: 0] -= 1
+                    if entry.hidden {
+                        skipDepth -= 1
+                        places.removeLast()
+                    }
+                }
                 stack.removeSubrange(s...)
             }
             if blockTags.contains(tag) { out += "\n" }
         case .comment(let data):
             comments += 1
             hiddenText.append(("comment", data))
+        case .unclosed(let data):
+            // Swallowed by the tag, as a browser swallows it: never shown, but read, with its markup
+            // taken out so a payload cannot hide behind the tags between its words.
+            hiddenText.append(("unclosed", htmlUnescape(stripTags(data))))
         case .raw:
             break  // the content of <script> and <style>: code, never read
         }

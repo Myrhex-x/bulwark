@@ -8,7 +8,8 @@
 // detect.ts imports from this module too. Neither uses the other while the
 // modules load, only inside functions, so the cycle is harmless.
 import { matchSignatures } from "./detect.js";
-import { asciiLower, tokenize, type Attrs } from "./htmltok.js";
+import { asciiLower, stripTags, tokenize, type Attrs } from "./htmltok.js";
+import { unescapeHtml } from "./decode.js";
 import type { Finding, SanitizeResult } from "./types.js";
 
 const ZERO_WIDTH = new Set([
@@ -161,7 +162,11 @@ export function stripInvisible(text: string, keepEmojiVariation = false): StripR
   return { text: out.join(""), counts, findings };
 }
 
-const HIDING_PLACES: Record<string, string> = { comment: "an HTML comment", element: "a hidden element" };
+const HIDING_PLACES: Record<string, string> = {
+  comment: "an HTML comment",
+  element: "a hidden element",
+  unclosed: "a tag left open to the end of the text",
+};
 
 // A second, lower bar that only hidden text has to clear; see the reference's
 // _HIDDEN_DIRECTIVES. Ordinary in visible prose, so they cannot be signatures;
@@ -320,6 +325,12 @@ export function stripHtml(text: string): StripResult {
   const findings: Finding[] = [];
   const out: string[] = [];
   const stack: { tag: string; hidden: boolean }[] = [];
+  // The hiding place of each hidden element open on the stack, outermost first,
+  // and how many of each tag are open: both kept as the stack changes, so that
+  // neither text nor an end tag walks the whole stack. Walking it made a page
+  // of ten thousand unclosed tags quadratic.
+  const places: string[] = [];
+  const open = new Map<string, number>();
   let skipDepth = 0;
   let comments = 0;
   let scriptStyle = 0;
@@ -333,12 +344,7 @@ export function stripHtml(text: string): StripResult {
 
   // The outermost hidden ancestor decides: text in a hidden <div> inside a
   // <template> is template content.
-  const hidingPlace = (): string => {
-    for (const entry of stack) {
-      if (entry.hidden) return SKIP_TAGS.has(entry.tag) ? entry.tag : "element";
-    }
-    return "element";
-  };
+  const hidingPlace = (): string => places[0] ?? "element";
 
   for (const token of tokenize(text)) {
     switch (token.kind) {
@@ -367,21 +373,31 @@ export function stripHtml(text: string): StripResult {
           // A void element encloses nothing, so it opens no hidden subtree.
           if (!VOID_TAGS.has(tag)) {
             stack.push({ tag, hidden });
-            if (hidden) skipDepth++;
+            open.set(tag, (open.get(tag) ?? 0) + 1);
+            if (hidden) {
+              skipDepth++;
+              places.push(SKIP_TAGS.has(tag) ? tag : "element");
+            }
           }
         }
         if (BLOCK_TAGS.has(tag)) out.push("\n");
         break;
       }
       case "end": {
-        for (let s = stack.length - 1; s >= 0; s--) {
-          if (stack[s]!.tag === token.name) {
-            // Every hidden element this closes, not only this one: a <span
-            // hidden> left open inside it ends with it.
-            for (let k = s; k < stack.length; k++) if (stack[k]!.hidden) skipDepth--;
-            stack.length = s;
-            break;
+        if (open.get(token.name)) {
+          let s = stack.length - 1;
+          while (stack[s]!.tag !== token.name) s--;
+          // Every hidden element this closes, not only this one: a <span
+          // hidden> left open inside it ends with it.
+          for (let k = s; k < stack.length; k++) {
+            const entry = stack[k]!;
+            open.set(entry.tag, open.get(entry.tag)! - 1);
+            if (entry.hidden) {
+              skipDepth--;
+              places.pop();
+            }
           }
+          stack.length = s;
         }
         if (BLOCK_TAGS.has(token.name)) out.push("\n");
         break;
@@ -389,6 +405,12 @@ export function stripHtml(text: string): StripResult {
       case "comment":
         comments++;
         hiddenText.push(["comment", token.text]);
+        break;
+      case "unclosed":
+        // Swallowed by the tag, as a browser swallows it: never shown, but
+        // read, with its markup taken out so a payload cannot hide behind the
+        // tags between its words.
+        hiddenText.push(["unclosed", unescapeHtml(stripTags(token.text))]);
         break;
       case "raw":
         break; // the content of <script> and <style>: code, never read

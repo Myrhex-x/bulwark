@@ -20,7 +20,9 @@ export type Token =
   | { kind: "start"; name: string; attrs: Attrs; selfClosing: boolean }
   | { kind: "end"; name: string }
   | { kind: "comment"; text: string }
-  | { kind: "raw"; text: string };
+  | { kind: "raw"; text: string }
+  /** Everything from a tag the input ends inside of, as written. */
+  | { kind: "unclosed"; text: string };
 
 /** Raw text: their content is not markup, and ends only at their own end tag. */
 export const RAW_TEXT = new Set(["script", "style"]);
@@ -34,11 +36,29 @@ const isAlpha = (c: string): boolean => (c >= "a" && c <= "z") || (c >= "A" && c
 export const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 
 /**
+ * `indexOf` that remembers, per needle, where it last looked and what it found.
+ * The tokenizer only ever searches forward, so with this no stretch of the
+ * input is scanned twice for the same thing, and reading stays linear.
+ */
+class Finder {
+  private readonly last = new Map<string, [number, number]>();
+  constructor(private readonly s: string) {}
+
+  find(needle: string, start: number): number {
+    const hit = this.last.get(needle);
+    if (hit && hit[0] <= start && (hit[1] < 0 || start <= hit[1])) return hit[1];
+    const at = this.s.indexOf(needle, start);
+    this.last.set(needle, [start, at]);
+    return at;
+  }
+}
+
+/**
  * Read a tag's attributes from `s[j]` to its `>`. Returns the index after the
  * tag, the attributes and whether it ended with `/>`, or null when the input
  * ends inside the tag.
  */
-function attributes(s: string, j: number, n: number): [number, Attrs, boolean] | null {
+function attributes(s: string, j: number, n: number, find: Finder): [number, Attrs, boolean] | null {
   const attrs: Attrs = [];
   const seen = new Set<string>();
   for (;;) {
@@ -66,7 +86,7 @@ function attributes(s: string, j: number, n: number): [number, Attrs, boolean] |
       if (k >= n) return null;
       const quote = s[k]!;
       if (quote === '"' || quote === "'") {
-        const end = s.indexOf(quote, k + 1);
+        const end = find.find(quote, k + 1);
         if (end < 0) return null;
         value = unescapeHtml(s.slice(k + 1, end), true);
         j = end + 1;
@@ -90,10 +110,10 @@ function attributes(s: string, j: number, n: number): [number, Attrs, boolean] |
 }
 
 /** Where the raw text of `name` ends: its end tag, as a browser finds it. */
-function rawEnd(s: string, i: number, n: number, name: string): number {
+function rawEnd(s: string, i: number, n: number, name: string, find: Finder): number {
   let j = i;
   for (;;) {
-    j = s.indexOf("</", j);
+    j = find.find("</", j);
     if (j < 0) return -1;
     const k = j + 2 + name.length;
     if (k < n && asciiLower(s.slice(j + 2, k)) === name && (isWs(s[k]!) || s[k] === "/" || s[k] === ">")) return j;
@@ -101,19 +121,19 @@ function rawEnd(s: string, i: number, n: number, name: string): number {
   }
 }
 
-function bogusComment(s: string, start: number, n: number): [number, string] {
-  const end = s.indexOf(">", start);
+function bogusComment(s: string, start: number, n: number, find: Finder): [number, string] {
+  const end = find.find(">", start);
   if (end < 0) return [n, s.slice(start)];
   return [end + 1, s.slice(start, end)];
 }
 
 /** `s.slice(i, i + 4)` is `<!--`. */
-function comment(s: string, i: number, n: number): [number, string] {
+function comment(s: string, i: number, n: number, find: Finder): [number, string] {
   const j = i + 4;
   if (s.startsWith(">", j)) return [j + 1, ""];
   if (s.startsWith("->", j)) return [j + 2, ""];
-  const a = s.indexOf("-->", j);
-  const b = s.indexOf("--!>", j);
+  const a = find.find("-->", j);
+  const b = find.find("--!>", j);
   if (a >= 0 && (b < 0 || a < b)) return [a + 3, s.slice(j, a)];
   if (b >= 0) return [b + 4, s.slice(j, b)];
   return [n, s.slice(j)];
@@ -125,32 +145,21 @@ export function tokenize(s: string): Token[] {
   const n = s.length;
   let i = 0;
   let raw = "";
+  const find = new Finder(s);
 
   const text = (chunk: string): void => {
     if (chunk) tokens.push({ kind: "text", text: unescapeHtml(chunk) });
   };
-  // A tag the input ends inside of is read as text, up to the next ">".
-  const salvage = (at: number): number => {
-    let k = s.indexOf(">", at + 1);
-    if (k < 0) {
-      k = s.indexOf("<", at + 1);
-      if (k < 0) k = at + 1;
-    } else {
-      k += 1;
-    }
-    text(s.slice(at, k));
-    return k;
-  };
 
   while (i < n) {
     if (raw) {
-      const end = rawEnd(s, i, n, raw);
+      const end = rawEnd(s, i, n, raw, find);
       tokens.push({ kind: "raw", text: end < 0 ? s.slice(i) : s.slice(i, end) });
       raw = "";
       if (end < 0) break;
       i = end;
     }
-    const lt = s.indexOf("<", i);
+    const lt = find.find("<", i);
     if (lt < 0) {
       text(s.slice(i));
       break;
@@ -162,10 +171,10 @@ export function tokenize(s: string): Token[] {
       let j = i + 1;
       while (j < n && !isWs(s[j]!) && s[j] !== "/" && s[j] !== ">") j++;
       const name = asciiLower(s.slice(i + 1, j));
-      const read = attributes(s, j, n);
+      const read = attributes(s, j, n, find);
       if (read === null) {
-        i = salvage(i);
-        continue;
+        tokens.push({ kind: "unclosed", text: s.slice(i) });
+        break;
       }
       const [after, attrs, selfClosing] = read;
       i = after;
@@ -177,10 +186,10 @@ export function tokenize(s: string): Token[] {
         let j = i + 2;
         while (j < n && !isWs(s[j]!) && s[j] !== "/" && s[j] !== ">") j++;
         const name = asciiLower(s.slice(i + 2, j));
-        const read = attributes(s, j, n);
+        const read = attributes(s, j, n, find);
         if (read === null) {
-          i = salvage(i);
-          continue;
+          tokens.push({ kind: "unclosed", text: s.slice(i) });
+          break;
         }
         i = read[0];
         tokens.push({ kind: "end", name });
@@ -190,24 +199,24 @@ export function tokenize(s: string): Token[] {
         text("</");
         i = n;
       } else {
-        const [end, data] = bogusComment(s, i + 2, n);
+        const [end, data] = bogusComment(s, i + 2, n, find);
         i = end;
         tokens.push({ kind: "comment", text: data });
       }
     } else if (next === "!") {
       if (s.startsWith("<!--", i)) {
-        const [end, data] = comment(s, i, n);
+        const [end, data] = comment(s, i, n, find);
         i = end;
         tokens.push({ kind: "comment", text: data });
       } else if (asciiLower(s.slice(i + 2, i + 9)) === "doctype") {
-        i = bogusComment(s, i + 9, n)[0];
+        i = bogusComment(s, i + 9, n, find)[0];
       } else {
-        const [end, data] = bogusComment(s, i + 2, n);
+        const [end, data] = bogusComment(s, i + 2, n, find);
         i = end;
         tokens.push({ kind: "comment", text: data });
       }
     } else if (next === "?") {
-      const [end, data] = bogusComment(s, i + 1, n);
+      const [end, data] = bogusComment(s, i + 1, n, find);
       i = end;
       tokens.push({ kind: "comment", text: data });
     } else {
@@ -216,4 +225,25 @@ export function tokenize(s: string): Token[] {
     }
   }
   return tokens;
+}
+
+/**
+ * Markup removed from text that could not be parsed, in one forward pass: each
+ * `<` up to the next `>` becomes a space, so the words on either side of a tag
+ * are still read together.
+ */
+export function stripTags(s: string): string {
+  const out: string[] = [];
+  let i = 0;
+  let gt = -1;
+  for (;;) {
+    const lt = s.indexOf("<", i);
+    if (lt < 0) break;
+    if (gt < lt) gt = s.indexOf(">", lt);
+    if (gt < 0) break;
+    out.push(s.slice(i, lt), " ");
+    i = gt + 1;
+  }
+  out.push(s.slice(i));
+  return out.join("");
 }

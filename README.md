@@ -534,7 +534,7 @@ bulwark/
 ```
 
 All three implementations produce **identical verdicts** — and that is measured,
-not asserted. Test suites: **275 Python, 363 TypeScript, 340 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
+not asserted. Test suites: **276 Python, 364 TypeScript, 341 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
 through Python, TypeScript and Swift and diffs every verdict, score, risk bucket
 and fired signature id across all 1,093 cases (the corpus and the held-out split).
 It runs in CI. HTML is read by one tokenizer, written line for line in all three,
