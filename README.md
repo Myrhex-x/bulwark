@@ -481,9 +481,12 @@ a force field. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for specifics.
 ```
 bulwark/
 ├── python/        # pip package `bulwark-guard` (stdlib-only core)
-├── typescript/    # npm package `bulwark-guard`   (isomorphic, no deps)
+├── typescript/    # npm package `bulwark-guard`   (isomorphic, no deps),
+│                  #   plus the `bulwark-guard` command: scan, and the MCP firewall
 ├── swift/         # SwiftPM library `Bulwark`  (Foundation only)
 ├── Package.swift  # root manifest for the Swift package
+├── corpus/        # the labeled corpus all three are graded against
+├── tools/         # bench, conformance, corpus checks, signature generator
 └── docs/          # threat model + architecture + security review
 ```
 
