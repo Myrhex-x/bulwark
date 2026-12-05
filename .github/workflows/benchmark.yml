@@ -48,13 +48,14 @@ jobs:
   conformance:
     # The README says all three implementations agree on every corpus case, so
     # all three are compared here, on macOS because that is where Swift is.
-    # Both ends of the supported range: Foundation's behaviour moves between
-    # releases, and the Swift side has diverged on the old one before.
+    # The oldest macOS GitHub still offers and the newest: Foundation's
+    # behaviour moves between releases, and the Swift side has diverged on an
+    # old one before.
     name: Cross-language conformance (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-latest]
+        os: [macos-15, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

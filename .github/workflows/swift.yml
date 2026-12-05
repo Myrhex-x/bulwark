@@ -7,14 +7,15 @@ on:
 
 jobs:
   test:
-    # Both ends of the range. The package supports macOS 12, and Foundation's
+    # The oldest macOS GitHub still offers, and the newest. Foundation's
     # behaviour moves between releases: on macOS 14 (Swift 5.10), a
     # case-insensitive regex search through String.range(of:options:) did not
-    # match "HTTPS://", which only the old runner caught.
+    # match "HTTPS://", which only the old runner caught. GitHub has since
+    # retired its macOS 14 runners, so macOS 15 is the floor here.
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-latest]
+        os: [macos-15, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

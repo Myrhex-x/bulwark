@@ -7,11 +7,14 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04, not ubuntu-latest: 26.04 has no Python 3.9 build, and 3.9
+    # is still what macOS ships as /usr/bin/python3. Every version from it to
+    # the newest is tested, and the benchmark gives identical numbers on all.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     defaults:
       run:
         working-directory: python
