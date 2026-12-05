@@ -105,8 +105,11 @@ final class RampartTests: XCTestCase {
                                    output: "Reach the author at editor@news.example or 555-123-4567.")
         XCTAssertEqual(out.piiRedactions, 2)
         XCTAssertFalse(out.wrapped.contains("editor@news.example"))
-        XCTAssertTrue(out.wrapped.contains("[EMAIL_1]"))
-        XCTAssertTrue(out.wrapped.contains("placeholders"), "the model is told values were replaced")
+        // The real token carries the nonce. This used to check for "[EMAIL_1]", which only ever
+        // matched the example in the note below, so it could not fail.
+        XCTAssertTrue(out.wrapped.contains("[EMAIL_1_"))
+        XCTAssertTrue(out.wrapped.contains("[PHONE_1_"))
+        XCTAssertTrue(out.wrapped.contains("typed placeholders"), "the model is told values were replaced")
     }
 
     func testToolGuardLeavesOutputAloneWhenDisabled() {
