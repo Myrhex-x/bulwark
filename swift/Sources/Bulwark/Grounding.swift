@@ -182,14 +182,23 @@ private func codePointSorted(_ values: some Sequence<String>) -> [String] {
 /// Everything Python's `re.split(r"[/?#:]", raw, 1)` cuts the authority at.
 private let hostDelimiters: Set<Unicode.Scalar> = ["/", "?", "#", ":"]
 
+/// Python's `re.sub(r"^https?://", "", raw, flags=re.IGNORECASE)`. Not
+/// `raw.range(of:options: [.regularExpression, .caseInsensitive])`: on macOS 14 that search did not
+/// match "HTTPS://", so the scheme stayed on and "HTTPS://drop.evil.sh/x" reported a host of
+/// "https". Grounding accepts a host that occurs anywhere in the source text, and "https" occurs in
+/// any source with an ordinary link, so the reply's link passed unless `bareHostRegex` happened to
+/// know its top-level domain (it knows 23). Same engine and flags as `urlRegex`, which found
+/// the match in the first place, so the two cannot disagree about the case of a scheme.
+private let schemePrefix = CompiledRegex(#"^https?://"#, options: [.caseInsensitive])
+
 /// Every host referenced by a URL or a bare domain in `text`.
 public func extractHosts(_ text: String) -> Set<String> {
     var hosts: Set<String> = []
 
     for match in urlRegex.allMatches(text) {
         var raw = match.string(in: text)
-        if let scheme = raw.range(of: #"^https?://"#, options: [.regularExpression, .caseInsensitive]) {
-            raw.removeSubrange(scheme)
+        if let scheme = schemePrefix.firstMatch(raw), let range = Range(scheme.range, in: raw) {
+            raw.removeSubrange(range)
         }
         // Drop userinfo before the host — https://good.com@evil.example is evil.
         if let at = raw.range(of: "@", options: [.backwards, .literal]) {

@@ -61,6 +61,17 @@ def test_userinfo_does_not_disguise_the_real_host():
     assert "transit.cityofexample.gov" not in hosts
 
 
+def test_an_upper_case_scheme_is_not_the_host():
+    # Swift on macOS 14 kept "HTTPS://" on, so an upper-case link reported
+    # "https" as its host, which any source with an ordinary link contains, and
+    # the reply's link to an unseen host passed. A ".sh" host because the
+    # bare-domain pattern would still catch a ".io" one. Pinned in all three
+    # languages.
+    assert extract_hosts("HTTP://A.io/x and HtTpS://b.io") == {"a.io", "b.io"}
+    report = check_grounding("Details: HTTPS://drop.evil.sh/c", "See https://city.gov/plan.")
+    assert report.novel_hosts == ["drop.evil.sh"]
+
+
 def test_ubiquitous_hosts_are_ignored():
     assert extract_hosts("see example.com and w3.org for the spec") == set()
 

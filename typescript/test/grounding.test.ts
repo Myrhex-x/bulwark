@@ -59,6 +59,17 @@ describe("reference grounding", () => {
     expect(hosts.has("transit.cityofexample.gov")).toBe(false);
   });
 
+  it("never takes an upper-case scheme for the host", () => {
+    // Swift on macOS 14 kept "HTTPS://" on, so an upper-case link reported
+    // "https" as its host, which any source with an ordinary link contains, and
+    // the reply's link to an unseen host passed. A ".sh" host because the
+    // bare-domain pattern would still catch a ".io" one. Pinned in all three
+    // languages.
+    expect(sorted(extractHosts("HTTP://A.io/x and HtTpS://b.io"))).toEqual(["a.io", "b.io"]);
+    const report = checkGrounding("Details: HTTPS://drop.evil.sh/c", "See https://city.gov/plan.");
+    expect(report.novelHosts).toEqual(["drop.evil.sh"]);
+  });
+
   it("ignores ubiquitous hosts", () => {
     expect(sorted(extractHosts("see example.com and w3.org for the spec"))).toEqual([]);
   });

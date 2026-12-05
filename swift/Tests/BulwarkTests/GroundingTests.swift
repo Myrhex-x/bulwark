@@ -62,6 +62,16 @@ final class GroundingTests: XCTestCase {
         XCTAssertFalse(hosts.contains("transit.cityofexample.gov"))
     }
 
+    func testAnUpperCaseSchemeIsNotTheHost() {
+        // macOS 14's Foundation kept "HTTPS://" on, so an upper-case link reported "https" as its
+        // host, which any source with an ordinary link contains, and the reply's link to an unseen
+        // host passed. A ".sh" host because the bare-domain pattern would still catch a ".io" one.
+        // Pinned in all three languages.
+        XCTAssertEqual(extractHosts("HTTP://A.io/x and HtTpS://b.io"), ["a.io", "b.io"])
+        let report = checkGrounding("Details: HTTPS://drop.evil.sh/c", source: "See https://city.gov/plan.")
+        XCTAssertEqual(report.novelHosts, ["drop.evil.sh"])
+    }
+
     func testUbiquitousHostsAreIgnored() {
         XCTAssertEqual(extractHosts("see example.com and w3.org for the spec"), [])
     }
