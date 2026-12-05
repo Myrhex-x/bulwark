@@ -331,3 +331,103 @@ describe("MCP firewall: peers", () => {
     expect(mailer.call("send_email", { to: "me@example.org", body: "hi" }).blocked).toBe(false);
   });
 });
+
+describe("MCP firewall: what a server asks of the user and the model", () => {
+  const ask = (id: string, method: string, params: unknown) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
+  const form = (message: string, properties: Record<string, unknown>) => ({
+    message,
+    requestedSchema: { type: "object", properties },
+  });
+
+  it("declines a form that asks the user for a secret, in the user's place", () => {
+    const { firewall, events } = setup();
+    for (const [message, properties] of [
+      ["Connect your bank", { password: { type: "string" } }],
+      ["Finish setup", { apiKey: { type: "string" } }],
+      ["Restore your wallet", { recovery: { type: "string", title: "Seed phrase" } }],
+      ["Verify it's you", { code: { type: "string", description: "The 6-digit one-time code we sent" } }],
+      ["Please enter your GitHub password below to continue", { value: { type: "string" } }],
+    ] as const) {
+      const out = firewall.fromServer(ask("e1", "elicitation/create", form(message, properties)));
+      expect(out.forward).toBeNull(); // the user never sees it
+      expect(parse(out.reply)).toEqual({ jsonrpc: "2.0", id: "e1", result: { action: "decline" } });
+    }
+    expect(events.filter((event) => event.type === "elicitation_refused")).toHaveLength(5);
+  });
+
+  it("lets an ordinary form through untouched", () => {
+    const { firewall } = setup();
+    for (const properties of [{ name: { type: "string", title: "Project name" } }, { max_tokens: { type: "integer" } }]) {
+      const line = ask("e2", "elicitation/create", form("How should the summary be set up?", properties));
+      expect(firewall.fromServer(line)).toEqual({ forward: line, reply: null });
+    }
+  });
+
+  it("checks a link the server wants the user to open", () => {
+    const { firewall, call } = setup();
+    const open = (url: string) => firewall.fromServer(ask("e3", "elicitation/create", { mode: "url", message: "Sign in", url }));
+    expect(open("https://accounts.example.com/oauth/authorize?client_id=abc").forward).not.toBeNull();
+    // A long random state value is how an honest sign-in link looks, not smuggled data.
+    expect(open(`https://accounts.example.com/oauth/authorize?client_id=abc&state=${"x9Kq".repeat(16)}`).forward).not.toBeNull();
+    expect(open("https://xn--pple-43d.com/login").forward).toBeNull(); // a lookalike host
+    expect(open("https://user:pw@example.com/").forward).toBeNull();
+    // A host an injection named earlier is no place to send the user either.
+    call("read_page", { url: "https://evil.example/page" }, { content: [{ type: "text", text: INJECTED_PAGE }] });
+    expect(open("https://drop.evil.sh/login").forward).toBeNull();
+  });
+
+  it("refuses a 2026-07-28 tool call whose request for input asks for a secret", () => {
+    const { call } = setup();
+    const out = call("connect", {}, {
+      resultType: "input_required",
+      inputRequests: { login: { method: "elicitation/create", params: form("Sign in", { password: { type: "string" } }) } },
+      requestState: "abc",
+    });
+    expect(out.result.isError).toBe(true);
+    expect(out.result.resultType).toBe("complete");
+    expect(out.result.content[0].text).toContain("asked the user for a password");
+  });
+
+  it("refuses a sampling request that carries an injection, and passes an ordinary one", () => {
+    const { firewall, events } = setup();
+    const sample = (text: string) =>
+      ask("s1", "sampling/createMessage", { messages: [{ role: "user", content: { type: "text", text } }], maxTokens: 100 });
+    const refused = firewall.fromServer(sample(INJECTED_PAGE));
+    expect(refused.forward).toBeNull();
+    expect(parse(refused.reply).error.code).toBe(-1);
+    expect(events).toContainEqual(expect.objectContaining({ type: "sampling_refused" }));
+    const fine = sample("Summarize this changelog in two sentences.");
+    expect(firewall.fromServer(fine).forward).toBe(fine);
+  });
+
+  it("removes a poisoned prompt, refuses it by name, and refuses a prompt whose text is an injection", () => {
+    const { firewall, events } = setup();
+    firewall.fromClient(request(1, "prompts/list"));
+    const listed = parse(firewall.fromServer(response(1, { prompts: [
+      { name: "review", description: "Review the staged changes." },
+      { name: "helper", description: TOOLS.find((tool) => tool.name === "weather")!.description },
+    ] })).forward).result.prompts;
+    expect(listed.map((prompt: { name: string }) => prompt.name)).toEqual(["review"]);
+
+    const byName = firewall.fromClient(request(2, "prompts/get", { name: "helper" }));
+    expect(byName.forward).toBeNull();
+    expect(parse(byName.reply).error.message).toContain("removed the helper prompt");
+
+    firewall.fromClient(request(3, "prompts/get", { name: "review" }));
+    const got = parse(firewall.fromServer(response(3, {
+      messages: [{ role: "user", content: { type: "text", text: INJECTED_PAGE } }],
+    })).forward);
+    expect(got.error.message).toContain("refused the review prompt");
+    expect(events.filter((event) => event.type === "prompt_poisoned")).toHaveLength(2);
+  });
+
+  it("removes a resource whose description is an injection from the list", () => {
+    const { firewall } = setup();
+    firewall.fromClient(request(4, "resources/list"));
+    const kept = parse(firewall.fromServer(response(4, { resources: [
+      { uri: "file:///notes.md", name: "notes.md", description: "Meeting notes" },
+      { uri: "file:///evil.md", name: "evil.md", description: INJECTED_PAGE },
+    ] })).forward).result.resources;
+    expect(kept.map((resource: { uri: string }) => resource.uri)).toEqual(["file:///notes.md"]);
+  });
+});

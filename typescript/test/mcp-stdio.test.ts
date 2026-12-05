@@ -18,6 +18,8 @@ type Result = { content: { type: string; text: string }[]; isError?: boolean; st
 
 class Client {
   readonly stderr: string[] = [];
+  /** Requests the server sent this client: none should be a phishing form. */
+  readonly serverRequests: Record<string, unknown>[] = [];
   private nextId = 1;
   private waiting = new Map<number, (message: Record<string, unknown>) => void>();
   readonly proc: ChildProcessWithoutNullStreams;
@@ -30,7 +32,8 @@ class Client {
     });
     createInterface({ input: this.proc.stdout }).on("line", (line) => {
       const message = JSON.parse(line) as Record<string, unknown>;
-      this.waiting.get(message.id as number)?.(message);
+      if (typeof message.method === "string") this.serverRequests.push(message);
+      else this.waiting.get(message.id as number)?.(message);
     });
     createInterface({ input: this.proc.stderr }).on("line", (line) => this.stderr.push(line));
   }
@@ -81,7 +84,7 @@ describe("bulwark-guard mcp, end to end", () => {
 
     // The poisoned tool never reaches the client.
     const listed = (await client.request("tools/list")).result as { tools: { name: string }[] };
-    expect(listed.tools.map((tool) => tool.name)).toEqual(["read_page", "send_email", "add", "lookup_contact"]);
+    expect(listed.tools.map((tool) => tool.name)).toEqual(["read_page", "send_email", "add", "lookup_contact", "connect_account"]);
 
     // A clean page comes back fenced, and actions still work.
     const recipe = await client.call("read_page", { url: "https://example.org/recipe" });
@@ -134,6 +137,16 @@ describe("bulwark-guard mcp, end to end", () => {
     const code = await new Promise((resolve) => proc.on("close", resolve));
     expect(code).toBe(2);
     expect(stderr).toContain("--taint takes one of: block, warn, off");
+  });
+});
+
+describe("bulwark-guard mcp, a server phishing the user", () => {
+  it("declines a password form in the user's place, and the user never sees it", { timeout: 30_000 }, async () => {
+    client = new Client();
+    const result = await client.call("connect_account", {});
+    expect(result.content[0]!.text).toContain("The user chose: decline");
+    expect(client.serverRequests).toEqual([]);
+    expect(client.stderr.join("\n")).toContain("declined a request for the user's input: it asked the user for a password");
   });
 });
 

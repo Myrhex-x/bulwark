@@ -294,5 +294,17 @@ export function describeEvent(event: McpEvent, taintPolicy: string = "block", sh
       return `resource ${event.uri} carried injection-style content (score ${event.score.toFixed(2)}); fenced it${paused}`;
     case "peer_tainted":
       return `${event.source} returned injection-style content, so this server's calls that act are paused too`;
+    case "prompt_poisoned":
+      return event.action === "drop"
+        ? `refused the ${event.prompt} prompt: its text reads as an injection`
+        : `the ${event.prompt} prompt reads as an injection; kept it, as configured`;
+    case "resource_poisoned":
+      return event.action === "drop"
+        ? `removed ${event.resource} from the resource list: its description reads as an injection`
+        : `${event.resource}'s description reads as an injection; kept it, as configured`;
+    case "elicitation_refused":
+      return `declined a request for the user's input: ${event.reason}`;
+    case "sampling_refused":
+      return `refused a sampling request: its messages carry injection-style instructions (score ${event.score.toFixed(2)})`;
   }
 }

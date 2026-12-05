@@ -19,6 +19,27 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   starts clean. A refusal names the server the injection came through.
   `--isolated` keeps a server's pause to itself. Verified with two real Bulwark
   processes in the tests.
+- **The MCP firewall protects the user, not just the model.** A server can ask
+  the user for input (elicitation), ask the client's model to write something
+  (sampling), and offer prompts that enter the conversation with the user's
+  own authority. All three were passed through untouched.
+  - A form asking the user for a password, an API key, a recovery phrase,
+    card details, a one-time code or bank details is now declined in the
+    user's place. The spec forbids servers to ask for sensitive information
+    this way, and a phishing server, or an honest one steered by an
+    injection, is exactly who would.
+  - A link the server wants opened is refused if it is a lookalike host,
+    carries credentials, points at a private address, or was named by an
+    injection. Long random values do not count against it: an honest
+    sign-in link carries one.
+  - A sampling request whose messages carry an injection is refused.
+  - Prompts and resource lists get the tool-list treatment: a poisoned
+    description is removed, and a prompt whose text reads as an injection is
+    refused.
+  - Both protocol generations are covered: server requests before
+    2026-07-28, and `input_required` results after it. Tested end to end with
+    a fixture server that phishes for a bank password; the user never sees
+    the form.
 - **`ToolGuard.markTainted(source, hosts)`** (`mark_tainted` in Python,
   `markTainted(source:hosts:)` in Swift): taint a session from outside, as when
   another guard on the same agent saw the injection, including the hosts it

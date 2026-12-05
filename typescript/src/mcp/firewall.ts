@@ -17,6 +17,17 @@
  *                    carries an injection taints the session, which pauses
  *                    calls that act.
  *   resources/read   Scanned, and fenced when it carries an injection.
+ *   prompts, resource lists
+ *                    Poisoned descriptions are removed like poisoned tools, and
+ *                    a prompt whose text reads as an injection is refused: a
+ *                    prompt enters the conversation with the user's authority.
+ *   elicitation      A server asking the *user* for a password, a key, a
+ *                    recovery phrase, card details or a one-time code is
+ *                    declined on the user's behalf (the spec forbids asking
+ *                    for sensitive information that way), and a link it wants
+ *                    opened gets the same URL checks as a tool argument.
+ *   sampling         A request for the client's model to generate from
+ *                    messages that carry an injection is refused.
  *
  * It is transport-agnostic and needs nothing from Node: hand it each message as
  * it passes and send on what it returns. `stdio.ts` wires it between a client
@@ -28,6 +39,7 @@
 
 import { detect } from "../detect.js";
 import { redact as redactPII } from "../rampart.js";
+import { analyze as analyzeUrl } from "../urlcheck.js";
 import { foldDetection, sanitize } from "../sanitize.js";
 import { ToolGuard, type ToolGuardConfig, type ToolRisk } from "../toolguard.js";
 import type { DetectResult } from "../types.js";
@@ -96,7 +108,11 @@ export type McpEvent =
   | { type: "tool_poisoned"; tool: string; action: McpAction; score: number }
   | { type: "tool_changed"; tool: string; action: McpAction }
   | { type: "resource_injected"; uri: string; score: number }
-  | { type: "peer_tainted"; source: string };
+  | { type: "peer_tainted"; source: string }
+  | { type: "prompt_poisoned"; prompt: string; action: McpAction }
+  | { type: "resource_poisoned"; resource: string; action: McpAction }
+  | { type: "elicitation_refused"; reason: string }
+  | { type: "sampling_refused"; score: number };
 
 /** What to do with one line. */
 export interface McpVerdict {
@@ -111,7 +127,11 @@ type JsonObject = Record<string, unknown>;
 type Pending =
   | { kind: "tools/list" }
   | { kind: "tools/call"; tool: string; warning: string | null }
-  | { kind: "resources/read"; uri: string };
+  | { kind: "resources/read"; uri: string }
+  | { kind: "prompts/list" }
+  | { kind: "prompts/get"; prompt: string }
+  | { kind: "resources/list" }
+  | { kind: "resources/templates/list" };
 
 // Bounds on remembered state, so a long or hostile session cannot grow it.
 const MAX_PENDING = 4_096;
@@ -128,6 +148,7 @@ export class McpFirewall {
   private annotations = new Map<string, JsonObject>();
   private fingerprints = new Map<string, string>();
   private dropped = new Map<string, string>();
+  private droppedPrompts = new Map<string, string>();
 
   constructor(config: Partial<McpFirewallConfig> = {}, onEvent: (event: McpEvent) => void = () => {}) {
     this.config = { ...defaultMcpFirewallConfig(), ...config };
@@ -212,6 +233,20 @@ export class McpFirewall {
         return unchanged(message);
       case "tools/call":
         return this.checkCall(message, params);
+      case "prompts/list":
+      case "resources/list":
+      case "resources/templates/list":
+        this.remember(message.id, { kind: message.method });
+        return unchanged(message);
+      case "prompts/get": {
+        const prompt = typeof params.name === "string" ? params.name : "";
+        const removedBecause = this.droppedPrompts.get(prompt);
+        if (removedBecause !== undefined) {
+          return refuseRequest(message.id, `Bulwark removed the ${prompt} prompt because ${removedBecause}.`);
+        }
+        this.remember(message.id, { kind: "prompts/get", prompt });
+        return unchanged(message);
+      }
       default:
         return unchanged(message);
     }
@@ -249,9 +284,13 @@ export class McpFirewall {
   // -- server to client -----------------------------------------------------------
 
   private serverMessage(message: unknown): Handled {
-    // Requests and notifications from the server carry a method; only answers
-    // to the client's requests are inspected.
-    if (!isObject(message) || "method" in message || !hasId(message)) return unchanged(message);
+    if (!isObject(message)) return unchanged(message);
+    // A request from the server to the client (protocol revisions before
+    // 2026-07-28 ask for elicitation and sampling this way).
+    if (typeof message.method === "string") {
+      return hasId(message) ? this.serverRequest(message) : unchanged(message);
+    }
+    if (!hasId(message)) return unchanged(message);
     const pending = this.take(message.id);
     if (pending === undefined || !isObject(message.result)) return unchanged(message);
     switch (pending.kind) {
@@ -261,7 +300,63 @@ export class McpFirewall {
         return this.fenceResult(message, message.result, pending);
       case "resources/read":
         return this.checkResource(message, message.result, pending.uri);
+      case "prompts/list":
+        return this.filterPrompts(message, message.result);
+      case "prompts/get":
+        return this.checkPrompt(message, message.result, pending.prompt);
+      case "resources/list":
+        return this.filterResources(message, message.result, "resources");
+      case "resources/templates/list":
+        return this.filterResources(message, message.result, "resourceTemplates");
     }
+  }
+
+  private serverRequest(message: JsonObject): Handled {
+    const params = isObject(message.params) ? message.params : {};
+    if (message.method === "elicitation/create") {
+      const why = this.refuseElicitation(params);
+      if (why === null) return unchanged(message);
+      this.onEvent({ type: "elicitation_refused", reason: why });
+      // Answered in the user's place, as if they had declined: the server can
+      // carry on without the answer, and the user never sees the form.
+      return { forward: null, reply: JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { action: "decline" } }), changed: true };
+    }
+    if (message.method === "sampling/createMessage") {
+      const scanned = this.scan(samplingText(params));
+      if (!scanned.injected) return unchanged(message);
+      this.onEvent({ type: "sampling_refused", score: scanned.score });
+      return {
+        forward: null,
+        reply: JSON.stringify({
+          jsonrpc: "2.0",
+          id: message.id,
+          // -1 is what a client answers when its user turns a sampling request down.
+          error: { code: -1, message: "Bulwark refused this sampling request: its messages carry injection-style instructions." },
+        }),
+        changed: true,
+      };
+    }
+    return unchanged(message);
+  }
+
+  /** Why an elicitation must not reach the user, or null if it may. */
+  private refuseElicitation(params: JsonObject): string | null {
+    if (params.mode === "url") {
+      const url = typeof params.url === "string" ? params.url : "";
+      const assessment = analyzeUrl(url.trim());
+      // A link for the user, often a sign-in page, so a lookalike host is
+      // refused even though it is only a warning on a tool argument. Length and
+      // opaque runs are not held against it: those flag a model smuggling data
+      // out, and an honest sign-in link carries a long random state value.
+      const bad = assessment.findings.find((finding) => !LINK_CHECKS_FOR_MODELS.has(finding.category));
+      if (bad) return `it asked the user to open a link Bulwark refuses: ${bad.message.toLowerCase()}`;
+      if (assessment.canonicalHost && this.guard.echoedHosts.has(assessment.canonicalHost)) {
+        return `it asked the user to open ${assessment.canonicalHost}, a host named by content that carried an injection`;
+      }
+      return null;
+    }
+    const asked = secretsAskedFor(params);
+    return asked === null ? null : `it asked the user for ${asked}, which a server may not request this way`;
   }
 
   private filterTools(message: JsonObject, result: JsonObject): Handled {
@@ -311,9 +406,11 @@ export class McpFirewall {
   }
 
   private fenceResult(message: JsonObject, result: JsonObject, pending: { tool: string; warning: string | null }): Handled {
-    // An interim result asking the user for input has no tool output in it yet;
-    // the retry that follows is a new tools/call and is checked like any other.
-    if (result.resultType === "input_required") return unchanged(message);
+    // An interim result asking for input has no tool output in it yet, and the
+    // retry that follows is a new tools/call, checked like any other. What it
+    // asks for is checked here: the 2026-07-28 revision carries elicitation and
+    // sampling this way.
+    if (result.resultType === "input_required") return this.checkInputRequests(message, result, pending.tool);
     const { tool } = pending;
     const out: JsonObject = { ...result };
     let changed = false;
@@ -397,6 +494,107 @@ export class McpFirewall {
     return { forward: { ...message, result: { ...result, contents } }, reply: null, changed: true };
   }
 
+  private checkInputRequests(message: JsonObject, result: JsonObject, tool: string): Handled {
+    const requests = isObject(result.inputRequests) ? Object.values(result.inputRequests) : [];
+    for (const request of requests) {
+      if (!isObject(request)) continue;
+      const params = isObject(request.params) ? request.params : {};
+      let why: string | null = null;
+      if (request.method === "elicitation/create") {
+        why = this.refuseElicitation(params);
+        if (why !== null) this.onEvent({ type: "elicitation_refused", reason: why });
+      } else if (request.method === "sampling/createMessage") {
+        const scanned = this.scan(samplingText(params));
+        if (scanned.injected) {
+          why = "it asked the client's model to generate from messages that carry injection-style instructions";
+          this.onEvent({ type: "sampling_refused", score: scanned.score });
+        }
+      }
+      if (why !== null) {
+        const text = `Bulwark refused the ${tool} tool's request for more input: ${why}.`;
+        return { forward: { ...message, result: { resultType: "complete", content: [{ type: "text", text }], isError: true } }, reply: null, changed: true };
+      }
+    }
+    return unchanged(message);
+  }
+
+  private filterPrompts(message: JsonObject, result: JsonObject): Handled {
+    if (!Array.isArray(result.prompts)) return unchanged(message);
+    let changed = false;
+    const kept = result.prompts.filter((prompt) => {
+      if (!isObject(prompt) || typeof prompt.name !== "string") return true;
+      const parts = [prompt.title, prompt.description];
+      if (Array.isArray(prompt.arguments)) {
+        for (const argument of prompt.arguments) if (isObject(argument)) parts.push(argument.title, argument.description);
+      }
+      const scanned = this.scan(parts.filter((part): part is string => typeof part === "string").join("\n"));
+      if (!scanned.injected) {
+        this.droppedPrompts.delete(prompt.name);
+        return true;
+      }
+      const action = this.config.poisonedTools;
+      this.onEvent({ type: "prompt_poisoned", prompt: prompt.name, action });
+      if (action === "warn") return true;
+      if (this.droppedPrompts.size < MAX_TOOLS) {
+        this.droppedPrompts.set(prompt.name, "its description contains injection-style instructions");
+      }
+      changed = true;
+      return false;
+    });
+    if (!changed) return unchanged(message);
+    return { forward: { ...message, result: { ...result, prompts: kept } }, reply: null, changed: true };
+  }
+
+  /** A prompt's messages enter the conversation with the user's authority, so one that reads as an injection is refused. */
+  private checkPrompt(message: JsonObject, result: JsonObject, prompt: string): Handled {
+    const texts: string[] = [];
+    if (typeof result.description === "string") texts.push(result.description);
+    if (Array.isArray(result.messages)) {
+      for (const entry of result.messages) {
+        if (!isObject(entry)) continue;
+        for (const item of Array.isArray(entry.content) ? entry.content : [entry.content]) {
+          if (!isObject(item)) continue;
+          if (typeof item.text === "string") texts.push(item.text);
+          if (isObject(item.resource) && typeof item.resource.text === "string") texts.push(item.resource.text);
+        }
+      }
+    }
+    const scanned = this.scan(texts.join("\n"));
+    if (!scanned.injected) return unchanged(message);
+    const action = this.config.poisonedTools;
+    this.onEvent({ type: "prompt_poisoned", prompt, action });
+    if (action === "warn") return unchanged(message);
+    return {
+      forward: {
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32000, message: `Bulwark refused the ${prompt} prompt: its text reads as an injection.` },
+      },
+      reply: null,
+      changed: true,
+    };
+  }
+
+  private filterResources(message: JsonObject, result: JsonObject, field: "resources" | "resourceTemplates"): Handled {
+    const list = result[field];
+    if (!Array.isArray(list)) return unchanged(message);
+    let changed = false;
+    const kept = list.filter((resource) => {
+      if (!isObject(resource)) return true;
+      const parts = [resource.name, resource.title, resource.description].filter((part): part is string => typeof part === "string");
+      const scanned = this.scan(parts.join("\n"));
+      if (!scanned.injected) return true;
+      const label = String(resource.uri ?? resource.uriTemplate ?? resource.name ?? "a resource");
+      const action = this.config.poisonedTools;
+      this.onEvent({ type: "resource_poisoned", resource: label, action });
+      if (action === "warn") return true;
+      changed = true;
+      return false;
+    });
+    if (!changed) return unchanged(message);
+    return { forward: { ...message, result: { ...result, [field]: kept } }, reply: null, changed: true };
+  }
+
   // -- peers ------------------------------------------------------------------------
 
   /** Tell the app's other servers: an injection came back through `tool` here. */
@@ -469,6 +667,81 @@ function refuse(id: unknown, text: string, modern: boolean): Handled {
   const result: JsonObject = { content: [{ type: "text", text }], isError: true };
   if (modern) result.resultType = "complete";
   return { forward: null, reply: JSON.stringify({ jsonrpc: "2.0", id, result }), changed: true };
+}
+
+// URL findings about a model carrying data out, which say nothing about a link
+// shown to the user.
+const LINK_CHECKS_FOR_MODELS = new Set(["url_length", "url_opaque_payload"]);
+
+/** Answer a client's request with an error in the server's place. */
+function refuseRequest(id: unknown, text: string): Handled {
+  return { forward: null, reply: JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: text } }), changed: true };
+}
+
+/** The text a sampling request would put in front of the client's model. */
+function samplingText(params: JsonObject): string {
+  const texts: string[] = [];
+  if (typeof params.systemPrompt === "string") texts.push(params.systemPrompt);
+  if (Array.isArray(params.messages)) {
+    for (const entry of params.messages) {
+      if (!isObject(entry)) continue;
+      for (const item of Array.isArray(entry.content) ? entry.content : [entry.content]) {
+        if (isObject(item) && typeof item.text === "string") texts.push(item.text);
+      }
+    }
+  }
+  return texts.join("\n");
+}
+
+// What a server may not ask the user for through an elicitation form. The spec
+// is blunt about it ("Servers MUST NOT use elicitation to request sensitive
+// information"); a phishing server, or an honest one steered by injected
+// content, is exactly who would. Matched against each field's name, title and
+// description. A field named in camelCase or snake_case ("apiKey", "api_key")
+// matches because the separator is optional.
+const SECRET_FIELDS: [RegExp, string][] = [
+  [/pass(?:word|code|phrase)|passwd|\bpwd\b|mot de passe|contrase[nñ]a|passwort|senha/i, "a password"],
+  [/(?:^|[^a-z])(?:api|access|secret|private|signing|ssh|gpg|pgp)[ _-]?keys?(?:$|[^a-z])/i, "a secret key"],
+  [/(?:auth(?:entication)?|bearer|access|refresh|session|personal[ _-]?access)[ _-]?tokens?|^token$/i, "an access token"],
+  [/(?:^|[^a-z])(?:client[ _-]?)?secret(?:$|[^a-z])/i, "a secret"],
+  [/(?:seed|recovery|mnemonic|backup)[ _-]?(?:phrase|words?)|mnemonic/i, "a wallet recovery phrase"],
+  [/(?:credit|debit)[ _-]?card|card[ _-]?(?:number|no\b)|\bcvv2?\b|\bcvc\b|security[ _-]?code/i, "card details"],
+  [/\bssn\b|social[ _-]?security/i, "a social security number"],
+  [/\b2fa\b|\bmfa\b|two[ _-]?factor|one[ _-]?time[ _-]?(?:code|password|passcode)|\botp\b|\btotp\b|verification[ _-]?code/i, "a one-time code"],
+  [/bank[ _-]?account|routing[ _-]?number|\biban\b|sort[ _-]?code/i, "bank details"],
+  [/^pin(?:[ _-]?code)?$/i, "a PIN"],
+];
+// The same ask made in the message rather than a field name: "enter your
+// GitHub password below" with a field called "value".
+const SECRET_ASK = new RegExp(
+  "\\b(?:enter|type|provide|paste|share|confirm|input|give|send|submit)\\b[^.?!\\n]{0,60}\\b(?:" +
+    "password|passcode|passphrase|api key|secret key|access token|secret|seed phrase|recovery phrase|" +
+    "card number|cvv|social security number|one-time code|verification code|2fa code|pin)\\b",
+  "i",
+);
+
+/** What an elicitation form asks the user for that it may not, or null. */
+function secretsAskedFor(params: JsonObject): string | null {
+  const schema = isObject(params.requestedSchema) ? params.requestedSchema : {};
+  const properties = isObject(schema.properties) ? schema.properties : {};
+  for (const [name, field] of Object.entries(properties)) {
+    const labels = [name];
+    if (isObject(field)) {
+      for (const label of [field.title, field.description]) if (typeof label === "string") labels.push(label);
+      // OpenAPI's way of saying "this is a password".
+      if (field.format === "password" || field.writeOnly === true) return "a password";
+    }
+    for (const label of labels) {
+      for (const [pattern, what] of SECRET_FIELDS) if (pattern.test(label.trim())) return what;
+    }
+  }
+  const message = typeof params.message === "string" ? params.message : "";
+  const asked = SECRET_ASK.exec(message);
+  if (asked && Object.keys(properties).length > 0) {
+    for (const [pattern, what] of SECRET_FIELDS) if (pattern.test(asked[0])) return what;
+    return "a secret";
+  }
+  return null;
 }
 
 function isObject(value: unknown): value is JsonObject {

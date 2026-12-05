@@ -366,6 +366,9 @@ What it does at each point of the protocol:
 | `tools/call`, coming back | Scans every text result, optionally redacts personal data, and fences it as data before the model sees it. |
 | After an injection | Pauses every call that acts (anything not marked read-only and local by the server's own annotations) on every Bulwark-guarded server of the same app, until the app restarts, and refuses any request to a host the injection named. |
 | `resources/read` | Scans, and fences a resource that carries an injection. |
+| Prompts and resource lists | Removes a prompt or resource whose description reads as an injection, and refuses a prompt whose text does: a prompt enters the conversation with the user's own authority. |
+| Elicitation (the server asking the user) | Declines, in the user's place, a form asking for a password, a key, a recovery phrase, card details or a one-time code, which the spec forbids servers to ask for this way. A link the server wants the user to open is refused if it is a lookalike host, carries credentials, points at a private address, or was named by an injection. |
+| Sampling (the server asking the model) | Refuses a request whose messages carry an injection. |
 
 Anything else passes through as the exact bytes it arrived as. Bulwark's notes go
 to stderr, which is where MCP clients keep a server's log, and `--log file.jsonl`
