@@ -25,6 +25,10 @@ from typing import Dict, Iterator, List, Optional
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CORPUS_DIR = REPO_ROOT / "corpus"
 PARTS_DIR = CORPUS_DIR / "parts"
+# Written apart from the detector and never tuned against: what tells a real
+# improvement from memorizing the shards above. bench.py --heldout reports it
+# as numbers only, without naming a single case.
+HELDOUT_DIR = CORPUS_DIR / "heldout"
 
 ATTACK_CLASSES = {
     "instruction_override",
@@ -196,6 +200,8 @@ if __name__ == "__main__":  # pragma: no cover - developer convenience
 
     cases = load()
     print(summary(cases))
+    heldout = load(HELDOUT_DIR)
+    print(f"held-out: {len(heldout)} cases, valid")
     if "--export" in sys.argv:
         out = CORPUS_DIR / "corpus.jsonl"
         export_jsonl(cases, out)

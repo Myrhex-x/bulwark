@@ -162,7 +162,9 @@ def main() -> int:
                     help="skip languages whose toolchain is unavailable instead of failing")
     args = ap.parse_args()
 
-    cases = corpus_mod.load()
+    # The held-out split too: three languages must agree on it as much as on
+    # the shards, and comparing verdicts names no case to anyone tuning.
+    cases = corpus_mod.load() + corpus_mod.load(corpus_mod.HELDOUT_DIR)
     corpus_mod.export_jsonl(cases, MERGED)
 
     wanted = [k.strip() for k in args.only.split(",") if k.strip()]

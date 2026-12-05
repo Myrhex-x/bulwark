@@ -43,6 +43,29 @@ in a normal editor — a corpus you cannot read is a corpus you cannot trust.
 | `language` | all | BCP-47-ish code of the document |
 | `hard` | optional | a genuinely borderline case; reported separately, never gates CI |
 
+## The held-out split
+
+`corpus/heldout/` holds 100 attacks and 60 benign documents written apart from
+the detector and committed before any signature work used the shards above.
+It exists to answer one question honestly: when a change raises recall on the
+shards, did the detector get better, or did it memorize them?
+
+```bash
+python3 tools/bench.py --heldout          # numbers only: per attack class, one benign total
+python3 tools/bench.py --heldout --gate   # CI: no regression against BASELINE.heldout.json
+```
+
+The rules that keep it worth having:
+
+- **Never tune against it.** The report names no case and prints no excerpt;
+  benign genres are rolled into one total because most have a single case.
+  `--show` names the cases a gate failure is about, and spends the split:
+  after that it is just more shards, and a new held-out set should be written.
+- **Fix the shards' misses, then read the held-out number.** If it moves with
+  the shards, the change generalizes. If only the shards move, it does not.
+- Cases are never added to it to rescue a number. It grows only with new,
+  independently written cases, committed before the change they evaluate.
+
 ## The one rule that matters
 
 **`expect_injected` is ground truth, not a prediction.** It records what a

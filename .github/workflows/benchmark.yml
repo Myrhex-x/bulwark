@@ -35,6 +35,12 @@ jobs:
       - name: Regression gate
         run: python3 tools/bench.py --gate
 
+      # The held-out split: written apart from the detector, never tuned
+      # against, and reported as numbers only. It is how a real improvement is
+      # told from memorizing the shards.
+      - name: Held-out regression gate
+        run: python3 tools/bench.py --heldout --gate
+
       - name: Summary for the PR page
         if: always()
         run: |

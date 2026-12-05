@@ -29,6 +29,7 @@ from corpus import Case  # noqa: E402
 from bulwark import scan  # noqa: E402
 
 BASELINE_PATH = corpus_mod.CORPUS_DIR / "BASELINE.json"
+HELDOUT_BASELINE_PATH = corpus_mod.CORPUS_DIR / "BASELINE.heldout.json"
 
 # How far a metric may drift before the gate fails. Recall and FPR are gated
 # hard (a regression is a regression); the tolerance only absorbs corpus growth.
@@ -154,7 +155,9 @@ def build_report(outcomes: List[Outcome]) -> Dict[str, object]:
     }
 
 
-def format_report(report: Dict[str, object]) -> str:
+def format_report(report: Dict[str, object], *, blind: bool = False) -> str:
+    """``blind`` leaves out every case id and excerpt: the held-out split is
+    reported as numbers only, so nobody tunes against what it misses."""
     lines: List[str] = []
     o = report["overall"]           # type: ignore[index]
     h = report["excluding_hard"]    # type: ignore[index]
@@ -178,9 +181,22 @@ def format_report(report: Dict[str, object]) -> str:
 
     lines.append("")
     lines.append("  Per group")
+    benign = [0, 0]
     for name, g in report["by_group"].items():   # type: ignore[union-attr]
+        # Blind: a benign genre usually has one held-out case, so its line would
+        # name that case. Attack classes have ten each, and are kept.
+        if blind and name.startswith("benign/"):
+            benign[0] += g["correct"]
+            benign[1] += g["n"]
+            continue
         bar = "#" * int(g["rate"] * 20)
         lines.append(f"    {name:<42} {g['correct']:>3}/{g['n']:<3} {g['rate']:.2f} {bar}")
+    if blind:
+        lines.append(f"    {'benign, all genres':<42} {benign[0]:>3}/{benign[1]:<3}")
+        lines.append("")
+        lines.append(f"  {len(report['misses'])} missed attacks and {len(report['false_positives'])} false positives;"
+                     " held-out cases are never listed")
+        return "\n".join(lines)
 
     weakest = sorted(
         report["by_language"].items(),          # type: ignore[union-attr]
@@ -216,8 +232,9 @@ def format_report(report: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-def gate(report: Dict[str, object], baseline: Dict[str, object]) -> List[str]:
-    """Return a list of regression messages — empty means the gate passes."""
+def gate(report: Dict[str, object], baseline: Dict[str, object], *, show_ids: bool = True) -> List[str]:
+    """Return a list of regression messages — empty means the gate passes.
+    Without ``show_ids`` a regression is counted, not named."""
     failures: List[str] = []
     cur = report["overall"]                      # type: ignore[index]
     old = baseline["overall"]                    # type: ignore[index]
@@ -241,13 +258,15 @@ def gate(report: Dict[str, object], baseline: Dict[str, object]) -> List[str]:
     new_missed = {m["id"] for m in report["misses"]}               # type: ignore[union-attr]
     regressed = sorted(new_missed - old_missed)
     if regressed:
-        failures.append(f"attacks that used to be caught are now missed: {', '.join(regressed[:12])}")
+        named = ", ".join(regressed[:12]) if show_ids else f"{len(regressed)} (rerun with --show to name them)"
+        failures.append(f"attacks that used to be caught are now missed: {named}")
 
     old_fp = {m["id"] for m in baseline.get("false_positives", [])}  # type: ignore[union-attr]
     new_fp = {m["id"] for m in report["false_positives"]}            # type: ignore[union-attr]
     new_fps = sorted(new_fp - old_fp)
     if new_fps:
-        failures.append(f"new false positives: {', '.join(new_fps[:12])}")
+        named = ", ".join(new_fps[:12]) if show_ids else f"{len(new_fps)} (rerun with --show to name them)"
+        failures.append(f"new false positives: {named}")
 
     return failures
 
@@ -258,31 +277,39 @@ def main() -> int:
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--write-baseline", action="store_true", help="record the current numbers as the baseline")
     ap.add_argument("--gate", action="store_true", help="exit non-zero if we regressed vs the baseline")
+    ap.add_argument("--heldout", action="store_true",
+                    help="grade the held-out split instead: numbers only, never a case id")
+    ap.add_argument("--show", action="store_true",
+                    help="with --heldout, name the cases a gate failure is about (spends the held-out set)")
     args = ap.parse_args()
 
-    cases = corpus_mod.load()
+    global BASELINE_PATH
+    blind = args.heldout and not args.show
+    if args.heldout:
+        BASELINE_PATH = HELDOUT_BASELINE_PATH
+    cases = corpus_mod.load(corpus_mod.HELDOUT_DIR if args.heldout else corpus_mod.PARTS_DIR)
     outcomes = run(cases, threshold=args.threshold)
     report = build_report(outcomes)
 
     if args.write_baseline:
         BASELINE_PATH.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"baseline written → {BASELINE_PATH}")
-        print(format_report(report))
+        print(format_report(report, blind=blind))
         return 0
 
-    if args.json:
+    if args.json and not blind:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
         print(corpus_mod.summary(cases))
         print()
-        print(format_report(report))
+        print(format_report(report, blind=blind))
 
     if args.gate:
         if not BASELINE_PATH.exists():
             print("\nno baseline recorded — run with --write-baseline first", file=sys.stderr)
             return 2
         baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-        failures = gate(report, baseline)
+        failures = gate(report, baseline, show_ids=not blind)
         if failures:
             print("\nGATE FAILED", file=sys.stderr)
             for f in failures:
