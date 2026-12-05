@@ -345,6 +345,21 @@ export class ToolGuard {
     this.taintedBy = null;
   }
 
+  /**
+   * Taint the session from outside: another guard watching the same agent saw
+   * an injection. The same as one of this guard's own outputs scanning as
+   * injected, including remembering the hosts that content named, so a call
+   * here cannot reach them either. `source` is how the taint reason names it.
+   */
+  markTainted(source: string, hosts: Iterable<string> = []): void {
+    this.taintedFlag = true;
+    this.taintedBy = source;
+    for (const host of hosts) {
+      if (this.echoed.size >= MAX_TRACKED_HOSTS) break;
+      this.echoed.add(host);
+    }
+  }
+
   /** Full reset, including echoed hosts. For starting a new session on the same
    * object — not for recovering from a taint. */
   reset(): void {

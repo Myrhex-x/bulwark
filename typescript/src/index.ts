@@ -151,6 +151,8 @@ export {
   type McpEvent,
   type McpVerdict,
   type McpAction,
+  type McpPeers,
+  type McpPeerTaint,
 } from "./mcp/firewall.js";
 
 export { decodedFindings } from "./detect.js";

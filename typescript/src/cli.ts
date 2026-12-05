@@ -41,6 +41,9 @@ Options for mcp:
                                (default: warn)
   --risk <tool>=<level>        override a tool's risk: read_only, navigate, write or
                                destructive. "*" is a wildcard. Repeatable.
+  --isolated                   keep this server's pause to itself (by default, an
+                               injection read through one server pauses calls that
+                               act on every Bulwark-guarded server of the same app)
   --log <file>                 append every decision to <file> as JSON lines
   --quiet                      no notes on stderr
 
@@ -62,6 +65,7 @@ async function mcp(argv: string[]): Promise<number> {
   const firewall: Partial<McpFirewallConfig> = { guard, risk: {} };
   let log: string | undefined;
   let quiet = false;
+  let isolated = false;
 
   let i = 0;
   for (; i < argv.length; i++) {
@@ -105,6 +109,9 @@ async function mcp(argv: string[]): Promise<number> {
       case "--quiet":
         quiet = true;
         break;
+      case "--isolated":
+        isolated = true;
+        break;
       default:
         throw new UsageError(`unknown option ${arg}`);
     }
@@ -112,7 +119,7 @@ async function mcp(argv: string[]): Promise<number> {
 
   const [command, ...args] = argv.slice(i);
   if (!command) throw new UsageError("put the MCP server's command after --");
-  return runStdioProxy({ command, args, firewall, log, quiet });
+  return runStdioProxy({ command, args, firewall, log, quiet, isolated });
 }
 
 function scanCommand(argv: string[]): number {

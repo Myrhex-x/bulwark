@@ -133,6 +133,18 @@ def test_a_call_to_the_host_the_injection_named_is_blocked():
     assert call.blocked and "tool_arg_echo" in _categories(call)
 
 
+def test_a_taint_from_another_guard_carries_its_hosts():
+    # Two guards on one agent: the injection came in through the other one.
+    guard = ToolGuard()
+    guard.mark_tainted("read_page on the fetch server", ["drop.evil.example"])
+    assert guard.tainted
+    acting = guard.check_call("send_email", ToolRisk.WRITE, {"to": "a@b.example"})
+    assert acting.blocked and "read_page on the fetch server" in acting.reason
+    # The hosts outlive clearing the taint, as the guard's own would.
+    guard.clear_taint()
+    assert guard.check_call("open", ToolRisk.NAVIGATE, {"url": "https://drop.evil.example/x"}).blocked
+
+
 def test_echo_memory_outlives_taint_clearing():
     # Confirming "carry on reading that page" is not consent to contact the
     # address the injection asked for.

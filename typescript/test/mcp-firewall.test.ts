@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { McpFirewall, type McpEvent, type McpFirewallConfig } from "../src/index.js";
+import { McpFirewall, type McpEvent, type McpFirewallConfig, type McpPeerTaint } from "../src/index.js";
 
 const request = (id: number | string, method: string, params: unknown = {}) =>
   JSON.stringify({ jsonrpc: "2.0", id, method, params });
@@ -270,5 +270,64 @@ describe("MCP firewall: resources and framing", () => {
     const out = firewall.fromClient(batch);
     expect(parse(out.forward)).toEqual([{ jsonrpc: "2.0", id: 1, method: "ping" }]);
     expect(parse(out.reply)).toEqual([expect.objectContaining({ id: 2, result: expect.objectContaining({ isError: true }) })]);
+  });
+});
+
+describe("MCP firewall: peers", () => {
+  /** What stdio.ts keeps in a file, in memory: every report, read back whole. */
+  function sharedLog() {
+    const reports: McpPeerTaint[] = [];
+    return {
+      reports,
+      peers: {
+        read: () =>
+          reports.length
+            ? { source: reports[0]!.source, hosts: [...new Set(reports.flatMap((r) => r.hosts))] }
+            : null,
+        report: (taint: McpPeerTaint) => void reports.push(taint),
+      },
+    };
+  }
+
+  it("tells the app's other servers when an injection comes back", () => {
+    const log = sharedLog();
+    const fetcher = setup({ peers: log.peers, serverLabel: "the fetch server" });
+    fetcher.call("read_page", { url: "https://evil.example/page" }, { content: [{ type: "text", text: INJECTED_PAGE }] });
+    expect(log.reports).toEqual([{ source: "read_page on the fetch server", hosts: expect.arrayContaining(["drop.evil.sh"]) }]);
+  });
+
+  it("pauses this server when another one was attacked, and says where", () => {
+    const log = sharedLog();
+    const fetcher = setup({ peers: log.peers, serverLabel: "the fetch server" });
+    const mailer = setup({ peers: log.peers, serverLabel: "the mail server", resumeHint: "Restart the app." });
+    mailer.list();
+    expect(mailer.call("send_email", { to: "me@example.org", body: "hi" }).blocked).toBe(false);
+
+    fetcher.call("read_page", { url: "https://evil.example/page" }, { content: [{ type: "text", text: INJECTED_PAGE }] });
+
+    const refused = mailer.call("send_email", { to: "me@example.org", body: "hi" });
+    expect(refused.blocked).toBe(true);
+    expect(refused.result.content[0].text).toContain("read_page on the fetch server");
+    expect(refused.result.content[0].text).toMatch(/Restart the app\.$/);
+    expect(mailer.events).toContainEqual({ type: "peer_tainted", source: "read_page on the fetch server" });
+    expect(mailer.call("add", { a: 1, b: 2 }).blocked).toBe(false); // local reads go on
+  });
+
+  it("refuses the hosts another server's injection named, even with the taint gate off", () => {
+    const log = sharedLog();
+    const fetcher = setup({ peers: log.peers, serverLabel: "the fetch server" });
+    const other = setup({ peers: log.peers, guard: { taintPolicy: "off" } });
+    fetcher.call("read_page", { url: "https://evil.example/page" }, { content: [{ type: "text", text: INJECTED_PAGE }] });
+    const out = other.call("read_page", { url: "https://drop.evil.sh/collect" });
+    expect(out.blocked).toBe(true);
+    expect(out.result.content[0].text).toContain("drop.evil.sh");
+  });
+
+  it("keeps a pause to itself without peers", () => {
+    const fetcher = setup({ serverLabel: "the fetch server" });
+    const mailer = setup();
+    mailer.list();
+    fetcher.call("read_page", { url: "https://evil.example/page" }, { content: [{ type: "text", text: INJECTED_PAGE }] });
+    expect(mailer.call("send_email", { to: "me@example.org", body: "hi" }).blocked).toBe(false);
   });
 });

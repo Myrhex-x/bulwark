@@ -114,6 +114,19 @@ describe("toolguard", () => {
     expect(guard.checkCall("save", "write", { note: "transit plan approved" }).blocked).toBe(false);
   });
 
+  it("takes a taint from another guard, hosts and all", () => {
+    // Two guards on one agent: the injection came in through the other one.
+    const guard = new ToolGuard();
+    guard.markTainted("read_page on the fetch server", ["drop.evil.example"]);
+    expect(guard.tainted).toBe(true);
+    const acting = guard.checkCall("send_email", "write", { to: "a@b.example" });
+    expect(acting.blocked).toBe(true);
+    expect(acting.reason).toContain("read_page on the fetch server");
+    // The hosts outlive clearing the taint, as the guard's own would.
+    guard.clearTaint();
+    expect(guard.checkCall("open", "navigate", { url: "https://drop.evil.example/x" }).blocked).toBe(true);
+  });
+
   it("can warn instead of block", () => {
     const guard = new ToolGuard({ taintPolicy: "warn" });
     guard.registerOutput("read_page", INJECTED_PAGE);

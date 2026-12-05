@@ -222,6 +222,20 @@ class ToolGuard:
             self._tainted = False
             self._taint_source = None
 
+    def mark_tainted(self, source: str, hosts: Iterable[str] = ()) -> None:
+        """Taint the session from outside: another guard watching the same agent
+        saw an injection. The same as one of this guard's own outputs scanning
+        as injected, including remembering the hosts that content named, so a
+        call here cannot reach them either. ``source`` is how the taint reason
+        names it."""
+        with self._lock:
+            self._tainted = True
+            self._taint_source = source
+            for host in hosts:
+                if len(self._echoed_hosts) >= _MAX_TRACKED_HOSTS:
+                    break
+                self._echoed_hosts.add(host)
+
     def reset(self) -> None:
         """Full reset, including echoed hosts. For starting a new session on the
         same object — not for recovering from a taint."""

@@ -47,10 +47,43 @@ export interface McpFirewallConfig {
    * spec's defaults: a tool that does not say otherwise may be destructive.
    */
   risk: Record<string, ToolRisk>;
+  /**
+   * The other servers of the same app. An agent's tools usually live on
+   * several servers, and an injection read through one (a web fetch) is aimed
+   * at another (an email or a file tool), so a pause has to reach all of them.
+   * Absent, this server's pause is its own.
+   */
+  peers?: McpPeers;
+  /** How this server is named to its peers: "read_page on <label>". */
+  serverLabel: string;
+  /** Told to the model, after the reason, when a pause refuses a call. */
+  resumeHint: string;
+}
+
+/** A pause one server reports to the others. */
+export interface McpPeerTaint {
+  /** What returned the injection, as the refusal names it. */
+  source: string;
+  /** The hosts that content named, which no peer may contact either. */
+  hosts: string[];
+}
+
+/** Where the firewalls of one app's servers meet. stdio.ts keeps it in a file. */
+export interface McpPeers {
+  /** The pause another server reported, if any, with every host any of them named. */
+  read(): McpPeerTaint | null;
+  report(taint: McpPeerTaint): void;
 }
 
 export function defaultMcpFirewallConfig(): McpFirewallConfig {
-  return { guard: {}, poisonedTools: "drop", changedTools: "warn", risk: {} };
+  return {
+    guard: {},
+    poisonedTools: "drop",
+    changedTools: "warn",
+    risk: {},
+    serverLabel: "another server",
+    resumeHint: "To resume, the user can restart or reconnect this tool server once they have looked at what it returned.",
+  };
 }
 
 /** Something the firewall did, for logs and audit trails. */
@@ -62,7 +95,8 @@ export type McpEvent =
   | { type: "structured_dropped"; tool: string }
   | { type: "tool_poisoned"; tool: string; action: McpAction; score: number }
   | { type: "tool_changed"; tool: string; action: McpAction }
-  | { type: "resource_injected"; uri: string; score: number };
+  | { type: "resource_injected"; uri: string; score: number }
+  | { type: "peer_tainted"; source: string };
 
 /** What to do with one line. */
 export interface McpVerdict {
@@ -84,9 +118,6 @@ const MAX_PENDING = 4_096;
 const MAX_TOOLS = 4_096;
 const MAX_SCHEMA_STRINGS = 512;
 const PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion";
-
-const RESUME_HINT =
-  " To resume, the user can restart or reconnect this tool server once they have looked at what it returned.";
 
 export class McpFirewall {
   readonly config: McpFirewallConfig;
@@ -197,12 +228,13 @@ export class McpFirewall {
       return refuse(message.id, reason, modern);
     }
 
+    this.hearFromPeers();
     const assessment = this.guard.checkCall(tool, this.riskOf(tool), params.arguments ?? {});
     const categories = assessment.findings.map((finding) => finding.category);
     if (assessment.blocked) {
       const reason = assessment.reason ?? "The call was refused.";
       this.onEvent({ type: "call_blocked", tool, reason, categories });
-      const hint = categories.includes("tool_taint") ? RESUME_HINT : "";
+      const hint = categories.includes("tool_taint") ? ` ${this.config.resumeHint}` : "";
       return refuse(message.id, `Bulwark refused this call. ${reason}${hint}`, modern);
     }
     let warning: string | null = null;
@@ -290,6 +322,7 @@ export class McpFirewall {
       const assessment = this.guard.registerOutput(tool, text);
       if (assessment.injectionDetected) {
         this.onEvent({ type: "output_injected", tool, score: assessment.detect.score });
+        this.tellPeers(tool);
       }
       if (assessment.piiRedactions) {
         this.onEvent({ type: "output_redacted", tool, summary: assessment.piiSummary });
@@ -318,6 +351,7 @@ export class McpFirewall {
       const leaves = stringLeaves(result.structuredContent, MAX_SCHEMA_STRINGS);
       if (leaves.length && this.scan(leaves.join("\n")).injected) {
         this.guard.registerOutput(tool, leaves.join("\n")); // taint, and remember the hosts it named
+        this.tellPeers(tool);
         delete out.structuredContent;
         this.onEvent({ type: "structured_dropped", tool });
         changed = true;
@@ -354,12 +388,39 @@ export class McpFirewall {
       const scanned = this.scan(item.text);
       if (!scanned.injected) return item;
       const assessment = this.guard.registerOutput("resources/read", item.text);
+      this.tellPeers("resources/read");
       this.onEvent({ type: "resource_injected", uri, score: scanned.score });
       changed = true;
       return { ...item, text: assessment.wrapped };
     });
     if (!changed) return unchanged(message);
     return { forward: { ...message, result: { ...result, contents } }, reply: null, changed: true };
+  }
+
+  // -- peers ------------------------------------------------------------------------
+
+  /** Tell the app's other servers: an injection came back through `tool` here. */
+  private tellPeers(tool: string): void {
+    this.config.peers?.report({
+      source: `${tool} on ${this.config.serverLabel}`,
+      hosts: [...this.guard.echoedHosts],
+    });
+  }
+
+  /**
+   * Before a call: has another server of this app been paused? Then this one
+   * is too, and learns the hosts that content named, so the echo check refuses
+   * them here even with the taint gate off.
+   */
+  private hearFromPeers(): void {
+    const taint = this.config.peers?.read();
+    if (!taint) return;
+    if (this.guard.tainted) {
+      this.guard.markTainted(this.guard.taintSource ?? taint.source, taint.hosts);
+      return;
+    }
+    this.guard.markTainted(taint.source, taint.hosts);
+    this.onEvent({ type: "peer_tainted", source: taint.source });
   }
 
   // -- state ------------------------------------------------------------------------

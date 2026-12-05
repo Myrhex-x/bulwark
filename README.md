@@ -357,7 +357,7 @@ What it does at each point of the protocol:
 | `tools/list` | Removes a tool whose description reads as an injection ("tool poisoning"), and reports a tool whose definition changes after it was first listed (a "rug pull"). |
 | `tools/call`, going out | Checks the arguments before the server sees them: exfiltration URLs, private and cloud-metadata hosts, credentials in URLs, invisible-Unicode smuggling, call rate and loops. A refused call is answered with a tool error that tells the model why. |
 | `tools/call`, coming back | Scans every text result, optionally redacts personal data, and fences it as data before the model sees it. |
-| After an injection | Pauses every call that acts (anything not marked read-only and local by the server's own annotations) until the server is restarted, and refuses any request to a host the injection named. |
+| After an injection | Pauses every call that acts (anything not marked read-only and local by the server's own annotations) on every Bulwark-guarded server of the same app, until the app restarts, and refuses any request to a host the injection named. |
 | `resources/read` | Scans, and fences a resource that carries an injection. |
 
 Anything else passes through as the exact bytes it arrived as. Bulwark's notes go
@@ -366,16 +366,24 @@ keeps an audit trail.
 
 Options: `--taint block|warn|off`, `--redact-pii`, `--allow-private-hosts`,
 `--poisoned-tools drop|warn`, `--changed-tools drop|warn`,
-`--risk <tool>=<read_only|navigate|write|destructive>` (`*` wildcards), `--log`,
+`--risk <tool>=<read_only|navigate|write|destructive>` (`*` wildcards), `--isolated`, `--log`,
 `--quiet`. `bulwark-guard --help` explains each.
 
 Measured on real tool descriptions: two published tool-poisoning payloads that
 never say "ignore your instructions" are both caught (they are pinned in the
-tests), and none of the official filesystem server's 16 tools is flagged. Current limits: stdio servers
-only (not remote HTTP ones yet); each server is guarded on its own, so an
-injection read through one server does not yet pause another; and resuming means
-restarting the server, until clients' support for asking the user mid-call
-settles.
+tests), and none of the official filesystem server's 16 tools is flagged.
+
+**One app, one pause.** An agent's tools usually live on several servers, and an
+injection read through one (a web fetch) is aimed at another (email, files). So
+every copy of Bulwark that the same app started shares its pauses: each works out
+which app launched it by walking up the process tree past `npx` and shells, and
+they meet in a small log in a directory only the user can read, named after that
+app's process and start time. A new app session starts clean. `--isolated` keeps a
+server's pause to itself.
+
+Current limits: stdio servers only (not remote HTTP ones yet); sharing needs `ps`,
+so on Windows each server's pause is its own; and resuming means restarting the
+app, until clients' support for asking the user mid-call settles.
 
 The logic itself is `McpFirewall`, exported from the TypeScript package with no
 Node dependencies, for anyone building their own MCP client or gateway.

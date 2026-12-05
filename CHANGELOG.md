@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **One app, one pause.** The MCP firewall guarded each server on its own, so an
+  injection read through one server (a web fetch) did nothing to stop the call
+  it was aimed at on another (an email or a file tool): the usual shape of an
+  agent exfiltration. Every copy of Bulwark that one app started now shares its
+  pauses, and the hosts the injection named. Each copy finds the app by walking
+  up the process tree past `npx` and shells, and they meet in an append-only log
+  in a directory only the user can read, named after the app's process id and
+  start time so that a new session, or a later process given the same id,
+  starts clean. A refusal names the server the injection came through.
+  `--isolated` keeps a server's pause to itself. Verified with two real Bulwark
+  processes in the tests.
+- **`ToolGuard.markTainted(source, hosts)`** (`mark_tainted` in Python): taint a
+  session from outside, as when another guard on the same agent saw the
+  injection, including the hosts it named. Swift follows with its ToolGuard
+  port.
+
 ### Changed
 
 - **Releases install from GitHub, not PyPI or npm.** Publishing a GitHub Release
