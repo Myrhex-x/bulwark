@@ -18,7 +18,7 @@ import { detect } from "./detect.js";
 import { foldDetection, sanitize } from "./sanitize.js";
 import type { DetectResult } from "./types.js";
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.1.1";
 
 export {
   Bulwark,
@@ -123,5 +123,22 @@ export {
   type Entity as PIIEntity,
   type Redaction as PIIRedaction,
 } from "./rampart.js";
+
+// The agentic-loop safeguards. Ported in 1.1.0 but never exported until 1.1.1,
+// so `import { ToolGuard } from "bulwark-guard"` found nothing; the tests import
+// from the source file, which is how it went unnoticed. test/exports.test.ts now
+// holds the public surface in place. Same names as Python's.
+export {
+  ToolGuard,
+  defaultToolGuardConfig,
+  strictToolGuardConfig,
+  type ToolRisk,
+  type Verdict,
+  type TaintPolicy,
+  type ToolGuardConfig,
+  type CallAssessment,
+  type OutputAssessment,
+  type CheckCallOptions,
+} from "./toolguard.js";
 
 export { decodedFindings } from "./detect.js";

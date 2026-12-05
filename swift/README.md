@@ -20,24 +20,24 @@
 > planted in a source page and got the model to echo would have been replaced
 > with a **real** value in text the attacker could read.
 
-**An open-source safeguard against prompt injection in AI summarization.**
+**An open-source safeguard against prompt injection, for AI summarizers and agents.**
 
 Summarizing untrusted content (web pages, emails, PDFs, search results) with an
 LLM is dangerous: hidden instructions in that content can hijack the model.
-Bulwark wraps **any** model in five layers of defense — sanitize, detect,
-spotlight, harden, validate — so the content gets summarized and the attack
-inside it doesn't.
+Bulwark wraps **any** model in seven layers of defense: decode, sanitize,
+detect, spotlight, harden, validate and ground. The content gets summarized,
+and the attack inside it doesn't.
 
 Pure Swift + Foundation, no third-party dependencies. Works on macOS, iOS,
 tvOS, watchOS (and Linux). Full docs, threat model, and architecture:
-https://github.com/Searxly/bulwark
+https://github.com/Myrhex-x/bulwark
 
 ## Install (Swift Package Manager)
 
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Searxly/bulwark.git", from: "1.1.0")
+.package(url: "https://github.com/Myrhex-x/bulwark.git", from: "1.1.1")
 ```
 
 …and add `"Bulwark"` to your target's dependencies. In Xcode: *File ▸ Add

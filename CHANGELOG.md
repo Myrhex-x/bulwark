@@ -4,10 +4,29 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.1] —
+
+The first release to reach PyPI and npm since 0.3.0, and the first published by
+CI rather than by hand.
+
+### Added
+
+- **Releases publish themselves.** Publishing a GitHub Release runs
+  `.github/workflows/release.yml`. It checks that the tag, the five version
+  fields and this changelog agree, runs the tests, publishes to PyPI, and
+  stages the npm package, which goes live once a maintainer approves it with
+  2FA. There are no tokens: both registries trust the workflow through OpenID
+  Connect. Swift needs nothing, since SwiftPM reads the tag.
 
 ### Fixed
 
+- **The npm package did not export `ToolGuard`.** 1.1.0 ported it to
+  TypeScript, and the README said it was available in all three languages, but
+  the package's entry point never re-exported it, so
+  `import { ToolGuard } from "bulwark-guard"` found nothing. The tests imported
+  the source file directly, which is why nobody noticed. It is exported now,
+  with its types under Python's names, and `test/exports.test.ts` imports what
+  a user imports.
 - **Swift on macOS 14 took an upper-case scheme for the host.** `extractHosts`
   stripped `https://` with `String.range(of:options:)`, and on macOS 14 that
   case-insensitive regex search did not match `HTTPS://`. So
@@ -17,15 +36,31 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   link. Only hosts under the 23 top-level domains the bare-domain pattern knows
   (`.com`, `.io` and so on) were still caught. It now uses the same regex
   engine as the URL match. A regression test pins it in all three languages.
+  GitHub retired its macOS 14 runners before the fix could be re-run there, so
+  the fix rests on that same CI run: the URL match itself, the call the prefix
+  now goes through, found `HTTPS://` on macOS 14.
+- **Swift told the model about placeholders it never sees.** When ToolGuard
+  redacts a tool's output, it adds a note for the model. Swift's note named
+  `[EMAIL_1]` as an example, a form no placeholder has had since 1.0.0 added
+  the nonce, and its test passed only because it found that example. The note
+  now says word for word what Python's and TypeScript's do, and the test looks
+  for the real token.
 - **The conformance job could not run in CI.** `tsx`, which runs the TypeScript
   driver, was never a dependency: `npx` found a cached copy on developer
   machines and nothing on a clean runner. It is now a dev dependency.
+- **The package pages described 0.x.** The PyPI, npm and Swift READMEs said
+  five layers (there are seven), said nothing about agents, and linked to the
+  repository's old address. The main README's redaction example printed
+  placeholders without their nonce.
 
 ### Changed
 
 - CI now compares **all three** languages on the full corpus (it compared
-  Python and TypeScript only), on macOS 14 and on the latest macOS, and Swift's
-  own tests run on both. The old runner is the one that caught the bug above.
+  Python and TypeScript only), on macOS 15, the oldest runner GitHub still
+  offers, and on the latest macOS. Swift's own tests run on both.
+- Python is tested on every version from 3.9 to 3.15 (3.9 to 3.12 before), on
+  Ubuntu 24.04, because 26.04 has no Python 3.9 and 3.9 is still what macOS
+  ships. The benchmark gives identical numbers on all seven.
 - TypeScript dev dependencies refreshed within their ranges (vitest 4.1.12,
   vite 8.4.1, postcss 8.5.34). `npm audit` reports nothing.
 

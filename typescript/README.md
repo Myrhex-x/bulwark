@@ -12,16 +12,16 @@
 > `tools/gen_patterns.py`, so `src/patterns.ts` is a generated file — edit the
 > Python source and regenerate.
 
-**An open-source safeguard against prompt injection in AI summarization.**
+**An open-source safeguard against prompt injection, for AI summarizers and agents.**
 
 Summarizing untrusted content (web pages, emails, PDFs, search results) with an
 LLM is dangerous: hidden instructions in that content can hijack the model.
-Bulwark wraps **any** model in five layers of defense — sanitize, detect,
-spotlight, harden, validate — so the content gets summarized and the attack
-inside it doesn't.
+Bulwark wraps **any** model in seven layers of defense: decode, sanitize,
+detect, spotlight, harden, validate and ground. The content gets summarized,
+and the attack inside it doesn't.
 
 Isomorphic (Node 18+, edge, browser), zero runtime dependencies.
-Full docs, threat model, and architecture: https://github.com/Searxly/bulwark
+Full docs, threat model, and architecture: https://github.com/Myrhex-x/bulwark
 
 ## Install
 
@@ -62,6 +62,30 @@ import { Bulwark, strictConfig, paranoidConfig } from "bulwark-guard";
 new Bulwark(strictConfig());    // delimiting + data-marking, blocks on critical
 new Bulwark(paranoidConfig());  // base64 isolation, blocks on high
 ```
+
+## Agents
+
+When a model can call tools, injected content does more than skew a summary: it
+steers the next call. `ToolGuard` checks every call before it runs, hands every
+result back to the model as fenced-off data, and blocks risky calls once a
+result has carried an injection, until you clear it.
+
+```ts
+import { ToolGuard } from "bulwark-guard";
+
+const guard = new ToolGuard({ redactOutputPII: true }); // one per session
+
+const check = guard.checkCall("navigate", "navigate", { url });
+if (check.verdict === "block") {
+  // don't run it; give check.reason to the model
+}
+
+const out = guard.registerOutput("read_page", pageText);
+sendToModel(out.wrapped); // never the raw text; personal data already replaced
+```
+
+`redactPII()` on its own swaps emails, phone numbers, cards, IBANs, API keys and
+more for typed placeholders, and `rehydratePII()` puts them back.
 
 > No prompt-injection defense is perfect. Bulwark applies every robust mitigation
 > at once and validates the model's output, but you should still keep your

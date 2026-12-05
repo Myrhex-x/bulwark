@@ -1,7 +1,7 @@
 {
   "name": "bulwark-guard",
-  "version": "1.1.0",
-  "description": "An open-source safeguard against prompt injection in AI summarization.",
+  "version": "1.1.1",
+  "description": "An open-source safeguard against prompt injection, for AI summarizers and agents.",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -27,6 +27,8 @@
     "security",
     "ai-safety",
     "summarization",
+    "agents",
+    "tool-calling",
     "spotlighting",
     "guardrails"
   ],

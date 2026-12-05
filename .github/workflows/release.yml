@@ -1,0 +1,107 @@
+name: Release
+
+# Publishing a GitHub Release whose tag is a version number (1.1.1) sends that
+# version out:
+#
+#   PyPI   publishes it straight away.
+#   npm    stages it. It goes live once a maintainer approves it with 2FA, in the
+#          Staged Packages tab on npmjs.com or with `npm stage approve`.
+#   Swift  needs nothing: SwiftPM reads the git tag.
+#
+# There are no tokens anywhere. Both registries trust this file, by name,
+# through OpenID Connect ("trusted publishing"), set up once on each:
+#
+#   pypi.org    bulwark-guard > Settings > Publishing > add a GitHub publisher:
+#               owner Myrhex-x, repository bulwark, workflow release.yml,
+#               environment pypi
+#   npmjs.com   bulwark-guard > Settings > Trusted Publisher > GitHub Actions:
+#               user Myrhex-x, repository bulwark, workflow release.yml,
+#               environment npm
+#
+# A release event runs this file as it exists at the tagged commit, so tags
+# older than the file publish nothing.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: Tag, versions and changelog agree
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare the tag with every version field
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          pyproject=$(python3 -c 'import tomllib; print(tomllib.load(open("python/pyproject.toml", "rb"))["project"]["version"])')
+          module=$(python3 -c 'import re; print(re.search(r"^__version__ = \"(.+)\"$", open("python/src/bulwark/__init__.py").read(), re.M).group(1))')
+          package=$(node -p 'require("./typescript/package.json").version')
+          exported=$(sed -n 's/^export const VERSION = "\(.*\)";$/\1/p' typescript/src/index.ts)
+          echo "tag $TAG | pyproject.toml $pyproject | __version__ $module | package.json $package | VERSION $exported"
+          test "$TAG" = "$pyproject" && test "$TAG" = "$module" && test "$TAG" = "$package" && test "$TAG" = "$exported"
+          grep -q "^## \[$TAG\]" CHANGELOG.md || { echo "CHANGELOG.md has no [$TAG] section"; exit 1; }
+
+  pypi:
+    name: PyPI
+    needs: versions
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/bulwark-guard/
+    permissions:
+      id-token: write   # trusted publishing, in this job only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test
+        working-directory: python
+        run: python run_tests.py
+      - name: Build
+        working-directory: python
+        run: |
+          python -m pip install build
+          python -m build
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist
+
+  npm:
+    name: npm (staged for approval)
+    needs: versions
+    runs-on: ubuntu-24.04
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/bulwark-guard
+    permissions:
+      id-token: write   # trusted publishing, in this job only
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # Staged publishing needs npm 11.15 or later.
+      - name: npm 11
+        run: npm install --global npm@11
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Stage the package
+        run: npm stage publish

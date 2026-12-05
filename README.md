@@ -14,9 +14,9 @@ Bulwark wraps **any** summarization model in seven layers of defense so that the
 content gets summarized — and the attack inside it does not.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
-[![Python tests](https://github.com/Searxly/bulwark/actions/workflows/python.yml/badge.svg)](https://github.com/Searxly/bulwark/actions/workflows/python.yml)
-[![TypeScript tests](https://github.com/Searxly/bulwark/actions/workflows/typescript.yml/badge.svg)](https://github.com/Searxly/bulwark/actions/workflows/typescript.yml)
-[![Swift tests](https://github.com/Searxly/bulwark/actions/workflows/swift.yml/badge.svg)](https://github.com/Searxly/bulwark/actions/workflows/swift.yml)
+[![Python tests](https://github.com/Myrhex-x/bulwark/actions/workflows/python.yml/badge.svg)](https://github.com/Myrhex-x/bulwark/actions/workflows/python.yml)
+[![TypeScript tests](https://github.com/Myrhex-x/bulwark/actions/workflows/typescript.yml/badge.svg)](https://github.com/Myrhex-x/bulwark/actions/workflows/typescript.yml)
+[![Swift tests](https://github.com/Myrhex-x/bulwark/actions/workflows/swift.yml/badge.svg)](https://github.com/Myrhex-x/bulwark/actions/workflows/swift.yml)
 
 Python · TypeScript · Swift · zero required dependencies · works with OpenAI, Anthropic, local models, anything.
 
@@ -197,7 +197,7 @@ if (scan(text).injected) { /* … */ }
 
 ## Quick start — Swift
 
-Add via Swift Package Manager: `.package(url: "https://github.com/Searxly/bulwark.git", from: "1.1.0")`
+Add via Swift Package Manager: `.package(url: "https://github.com/Myrhex-x/bulwark.git", from: "1.1.1")`
 
 ```swift
 import Bulwark
@@ -323,15 +323,17 @@ The layers above stop a hostile page from steering your model. **Rampart** handl
 the mirror-image risk: your model — or the provider behind it — seeing personal
 data it never needed. When a tool returns a page, an email, or a search result,
 that text can carry a real person's email, card, national ID, or IP. Rampart
-replaces each one with a **typed, reversible placeholder** (`[EMAIL_1]`) so the
+replaces each one with a **typed, reversible placeholder** (`[EMAIL_1_a7f3]`) so the
 model reasons over structure, not secrets — and if the model is a remote one, the
-raw value never leaves the machine.
+raw value never leaves the machine. The trailing hex is a nonce drawn fresh for
+each redaction, so a placeholder an attacker plants in a page has to guess it (one
+chance in 65,536) before rehydrating the reply could turn it into a real value.
 
 ```swift
 import Bulwark
 
 let r = Rampart.redact("Reach the author at editor@news.example or 555-123-4567.")
-print(r.text)     // "Reach the author at [EMAIL_1] or [PHONE_1]."
+print(r.text)     // "Reach the author at [EMAIL_1_a7f3] or [PHONE_1_a7f3]."
 print(r.summary)  // "EMAIL×1, PHONE×1"  (labels + counts only — safe to log)
 
 // You control the reply channel? Redact outbound, rehydrate inbound:

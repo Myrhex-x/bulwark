@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bulwark-guard"
-version = "1.1.0"
-description = "An open-source safeguard against prompt injection in AI summarization."
+version = "1.1.1"
+description = "An open-source safeguard against prompt injection, for AI summarizers and agents."
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
@@ -16,6 +16,8 @@ keywords = [
     "security",
     "ai-safety",
     "summarization",
+    "agents",
+    "tool-calling",
     "spotlighting",
     "guardrails",
 ]
@@ -24,6 +26,13 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Security",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
