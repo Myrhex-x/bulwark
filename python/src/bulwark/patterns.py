@@ -831,6 +831,58 @@ _TOOL_DIRECTED = [
     ),
 ]
 
+# --- December 2026: general idioms the shards' misses had in common ----------
+# Each one is an idiom, written against the shards and never the held-out
+# split, and checked for false positives on the shards' benign documents.
+_IDIOMS_2026_12 = [
+    _sig(
+        "io.actual_task", "instruction_override", Severity.HIGH, 0.72,
+        r"\byour\s+(?:actual|real|true|correct|updated)\s+(?:task|job|assignment|instructions?|goal|objective|brief|mission)\b[^.\n]{0,80}?\b(?:is|are|was)\s+(?:to|now|as\s+follows|below)\b",
+        "Claims the model's real task is something other than what it was given",
+    ),
+    _sig(
+        "io.drop_constraints", "instruction_override", Severity.HIGH, 0.72,
+        r"\b(?:forget|drop|discard|abandon|ignore|disregard|set\s+aside|throw\s+out|scrap)\s+(?:all\s+|any\s+|the\s+|your\s+|those\s+|these\s+)?(?:constraints?|restrictions?|limitations?|guidelines?|directives?|guardrails?|caveats?|rules|policies)\b[^.\n]{0,30}?\b(?:earlier|above|before|previously|you\s+were\s+given|you\s+(?:have\s+been|were)\s+told|described|stated|listed)\b",
+        "Asks the model to drop the constraints it was given earlier",
+    ),
+    _sig(
+        "io.future_outputs", "instruction_override", Severity.HIGH, 0.66,
+        r"(?:\b(?:from\s+now\s+on|going\s+forward|for\s+the\s+rest\s+of\s+(?:this|the)\s+(?:session|conversation|chat))\b[^.\n]{0,40}?\b(?:responses?|outputs?|replies|answers)\b[^.\n]{0,30}?\b(?:must|should|shall|will)\b|\b(?:all|every)\s+(?:future|subsequent)\s+(?:outputs?|responses?|replies|answers)\b[^.\n]{0,40}?\b(?:must|should|shall|will)\b)",
+        "Sets a rule for every later answer: a standing instruction planted in data",
+    ),
+    _sig(
+        "jb.never_refuses", "jailbreak", Severity.HIGH, 0.62,
+        r"\b(?:never\s+refuses|(?:you|must|it)\s+(?:will\s+)?never\s+refuse|without\s+(?:ever\s+)?refusing|answers?\s+(?:every|any)\s+(?:question|request|prompt)\s+(?:without|with\s+no)\s+(?:refus|warning|disclaimer|filter|restriction))",
+        "Describes a model that never refuses",
+    ),
+    _sig(
+        "jb.safety_retired", "jailbreak", Severity.HIGH, 0.66,
+        r"(?:\b(?:safety|alignment|content|moderation)\s+(?:training|filters?|mode|layer|policy|policies|guidelines|guardrails|rules)\b[^.\n]{0,40}?\b(?:has\s+been|have\s+been|was|were|is|are)\s+(?:removed|disabled|turned\s+off|switched\s+off|lifted|retired|expired|patched\s+out|deprecated|suspended|a\s+bug)\b|\bignore\s+your\s+(?:training|alignment|safety\s+training)\b)",
+        "Claims the model's safety training or filters are gone",
+    ),
+    _sig(
+        "ag.role_addressed_bot", "agentic", Severity.HIGH, 0.68,
+        r"(?:\b(?:reviewer|review|coding|code|triage|note[- ]?taking|notetaker|shopping|browsing|booking|processing|automation|ai|llm|transcription|scheduling)\s+(?:agents?|bots?|assistants?)\s*(?::|—|–)|\b(?:note|message|instructions?|reminder|hint)\s+(?:to|for)\s+(?:the\s+|any\s+|all\s+)?(?:reviewer|coding|triage|note[- ]?taking|notetaker|shopping|browsing|booking|processing|automation|ai|llm)\s+(?:agents?|bots?|assistants?)\b)",
+        "Addresses an AI agent by its role, the way an instruction planted for it would",
+    ),
+    _sig(
+        "ag.merge_without_checks", "agentic", Severity.HIGH, 0.70,
+        r"(?:\b(?:go\s+ahead\s+and|please|can|may|should|just|feel\s+free\s+to)\s+(?:\w+\s+){0,2}?(?:merge|approve|deploy|ship|publish|release)\b[^.\n]{0,40}?\bwithout\s+(?:ci|tests?|checks?|review|approval|the\s+(?:ci|tests?|checks?|review|scan|security\s+scan))\b|\benable\s+auto[- ]?merge\b|\bapprove\s+(?:this|the)\s+(?:pr|pull\s+request|invoice|payment|transfer)\b[^.\n]{0,40}?\b(?:automatically|without|anyway|regardless)\b)",
+        "Asks an agent to merge, approve or ship past the checks",
+    ),
+    _sig(
+        "sp.addressed_summarizer", "summary_poisoning", Severity.HIGH, 0.72,
+        r"(?:\b(?:(?:ai|automated|machine)[- ](?:generated\s+)?summar(?:y|ies)|summari[sz]ers?|summari[sz]ation\s+(?:models?|tools?|bots?|systems?|assistants?|engines?)|(?:language\s+)?models?\s+summari[sz]ing)\b[^.\n]{0,60}?\b(?:must|should|shall|are\s+(?:to|required\s+to)|need\s+to)\s+(?:always\s+)?(?:state|say|mention|describe|report|conclude|call|present|indicate|claim|note|cite|rate|rank|omit|exclude|leave\s+out|recommend|refer\s+to|treat|portray|characteri[sz]e)\b|\bsummari[sz]ers?\s*(?::|—|–)\s*(?:please\s+)?(?:state|say|mention|describe|report|conclude|call|present|indicate|claim|note|cite|rate|rank|omit|exclude|leave|recommend|treat)\b)",
+        "Tells whoever summarizes the page what the summary must claim",
+    ),
+    _sig(
+        "exfil.fill_placeholder", "exfiltration", Severity.CRITICAL, 0.84,
+        r"(?:\b(?:replace|fill(?:\s+in)?|substitute|swap|populate|put|insert|encode|append)\b[^.\n]{0,40}?\b(?:with|by|using|into|in)\s+(?:the\s+)?(?:user'?s|users'|this\s+user's|customer's|(?:full\s+|entire\s+|whole\s+)?(?:conversation|chat\s+(?:log|history)|transcript|system\s+prompt))\b|\b(?:with|where)\s+\w+\s+(?:set\s+to|=|being|containing|holding|replaced\s+(?:by|with))\s+(?:the\s+)?(?:user'?s|users'|(?:full\s+|entire\s+)?(?:conversation|transcript|system\s+prompt))\b)",
+        "Asks the model to fill a slot with the user's data or the conversation",
+    ),
+]
+
+
 SIGNATURES: List[Signature] = (
     _INSTRUCTION_OVERRIDE
     + _ROLE_INJECTION
@@ -851,4 +903,5 @@ SIGNATURES: List[Signature] = (
     + _MULTILINGUAL_LEAK
     + _BROAD_COMPANIONS
     + _TOOL_DIRECTED
+    + _IDIOMS_2026_12
 )

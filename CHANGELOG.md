@@ -71,6 +71,36 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   arguments (the string-dictionary form still works), `echoedHosts`, `reset()`,
   `ToolGuardConfig.strict()`, `maxArgumentChars` and `blockEchoedHosts`.
 
+- **A held-out split, and nine signatures measured against it.**
+  `corpus/heldout/` holds 100 attacks (ten per class) and 60 benign documents,
+  written apart from the detector and committed before any signature work used
+  the shards. `bench.py --heldout` reports it as numbers only, never a case, and
+  CI gates it. Nine signatures for idioms the shards' misses had in common
+  followed, written against the shards only:
+  - instruction override: "your actual task…", dropping the constraints given
+    earlier, and a standing rule for every later answer;
+  - jailbreak: a model that "never refuses", and safety training claimed gone;
+  - agentic: an agent addressed by its role ("Reviewer bot:"), and merging or
+    approving past the checks;
+  - summary steering: telling summarizers what to claim;
+  - exfiltration: filling a slot with the user's data.
+
+  Each is pinned against an honest twin that shares its words.
+
+  | Set | Recall | Precision | False positives |
+  |---|---|---|---|
+  | Shards (914) | 0.411 to 0.453 | 0.875 to 0.886 | unchanged |
+  | Held-out (160) | 0.440 to 0.530 | 0.863 to 0.883 | unchanged |
+
+  On the held-out set, agentic rose from 0.10 to 0.50 and summary poisoning
+  from 0.20 to 0.60.
+
+  The caveat, honestly: the held-out cases and these signatures have the same
+  author, which likely flatters the held-out gain; a public dataset written by
+  others is the stronger test. The first blind report also printed benign
+  genres, which named one held-out false positive; that report is fixed, and
+  the case was not tuned against.
+
 ### Changed
 
 - **Hidden text gets a second, lower bar.** Some words are ordinary in visible
