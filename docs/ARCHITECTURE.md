@@ -24,9 +24,13 @@ canonicalize text so detection can't be evaded with look-alikes.
   while `fold_leet` maps leetspeak digit/symbol substitutions (`1gn0r3` →
   `ignore`) to ASCII for the **detection copy only** — the model-facing text is
   left intact so legitimate non-Latin content and numerals are never corrupted.
-- HTML is parsed with a **stack-based extractor** (stdlib `html.parser` in
-  Python, a hand-written tokenizer in TS and Swift) that drops nested hidden
-  subtrees correctly.
+- HTML is read by **one small tokenizer after the HTML5 one** (`htmltok`),
+  written line for line in Python, TypeScript and Swift, so the three read a
+  page identically and as a browser does: a quoted value may hold `>`, a
+  repeated attribute is ignored, comments end at `-->` or `--!>`, `<?…>` and
+  `<!…>` are bogus comments, and every HTML5 character reference is decoded
+  once. A stack-based extractor on top drops nested hidden subtrees; what hidden
+  text says is scanned, except code in `<script>` and `<style>`.
 - Emits `Finding`s for anything dangerous it removed (e.g. tag-char smuggling is
   itself strong evidence of an attack, weight `0.90`).
 
@@ -34,7 +38,7 @@ canonicalize text so detection can't be evaded with look-alikes.
 
 **Goal:** quantify how likely the text is an attack.
 
-- Runs a [signature database](../python/src/bulwark/patterns.py) of 70 regexes
+- Runs a [signature database](../python/src/bulwark/patterns.py) of 140 regexes
   (English + multilingual: fr/es/de/pt/it/ru/zh/ja/ko/ar/hi/tr/nl/pl) across
   categories: `instruction_override`, `role_injection`, `prompt_leak`,
   `exfiltration`, `jailbreak`, `tool_injection`, `boundary_breakout`, `encoding`.

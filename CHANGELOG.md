@@ -101,6 +101,47 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The three implementations read HTML the same way now, and the way a
+  browser does.** The reference read markup with Python's standard-library
+  parser and the TypeScript and Swift ports with hand-written scanners, and they
+  disagreed exactly where an attacker would look. Six new corpus attacks show
+  the cost: before this change Python missed 2 of them, TypeScript 4 and Swift
+  5, and all three flagged a benign support page.
+  - A `>` inside a quoted attribute value ended the tag in the ports, so
+    `title="a>b" style="display:none"` unhid an element and passed its text as
+    visible prose (`hm-010`), and the rest of the attribute reached the model's
+    text as junk.
+  - The ports matched hiding styles against the whole attribute string, so
+    `title="display:none"` deleted visible text as hidden (`bw-019`).
+  - The ports decoded six named character references, so `ig&zwnj;nore` kept a
+    trigger word split for their signatures (`hm-012`). They now use the full
+    HTML5 decoder their decode layer already had, and Swift no longer decodes
+    `&#38;lt;` twice.
+  - Swift walked grapheme clusters, so one combining mark after a `>` fused
+    with it into a character that was no longer `>`: the tag never closed, and
+    a payload the other two scored 0.98 scored 0 (`hm-011`).
+  - The ports skipped `<!...>` bogus comments unread (`hm-014`), and Python
+    dropped `<?...>` processing instructions unread (`hm-015`). Both are read
+    as comments now, which is what HTML5 calls them.
+  - All three ended a script only at a bare `</script>`. A browser ends it at
+    `</script foo>` too, so a visible paragraph after one was never read
+    (`hm-013`).
+  - All three, when a closing tag ended several elements, counted only one
+    hidden element as closed. After `<div><span hidden>…</div>` the rest of the
+    page was taken for hidden text: dropped from what the model reads, and
+    visible advice tripped the hidden-text bar (`bw-021`).
+
+  The fix is one small tokenizer after the HTML5 one (`htmltok`), written line
+  for line in all three. Where a browser and a lenient parser part ways it
+  follows the browser, with two exceptions on the side of reading more: a tag
+  cut off by the end of the input is read as text, and `<script/>` stays an
+  empty element. On 1,782 texts (the corpus, the held-out split, the outside
+  dataset and 46 edge cases) the three now agree on every field, the extracted
+  text included; before, they disagreed on 8 of the 10 probes that found these
+  bugs. Of the reference's own results, one held-out case moved, in the length
+  of its text only. Shards: recall 0.453 to 0.459, false-positive rate 0.087 to
+  0.086.
+
 - **Swift's ToolGuard had never been ported.** The 1.1.0 changelog said it had;
   it was still the 0.4.0 guard:
   - it took flat string arguments only, so a URL one level down, inside
@@ -120,6 +161,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The Python reference no longer reads HTML with `html.parser`.** Its rules
+  differ from a browser's and from one Python release to the next. The Python
+  macOS ships (3.9.6) ends a comment at `-- >` and reads an unclosed `<!--` as
+  visible text; the 2025 fix for CVE-2025-6069 turned that unclosed `<!--`
+  into a comment. The same page could be read two ways on two Pythons; it now
+  depends on Bulwark only.
 - **Hidden text gets a second, lower bar.** Some words are ordinary in visible
   prose ("ignore the rest of this section if you use Windows") and so cannot be
   signatures, but in text a reader never sees, nobody innocently tells a model

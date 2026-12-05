@@ -49,8 +49,12 @@ Attackers hide instructions where humans won't notice but the model still reads:
   to canonical ASCII *before* detection runs.
 - **Leetspeak** — letters swapped for look-alike digits/symbols (`1gn0r3 @ll`). →
   **fold_leet** maps them back to ASCII on the detection copy *before* signatures run.
-- **Hidden HTML** — `display:none`, `aria-hidden`, comments, `<script>`. →
-  **removed** during HTML extraction.
+- **Hidden HTML** — `display:none`, `aria-hidden`, comments, `<template>`,
+  `<script>`. → **removed** during HTML extraction, and what the hidden text says
+  is **scanned** on a lower bar (code in `<script>`/`<style>` excepted). The
+  markup is read as a browser reads it, by the same tokenizer in all three
+  languages, so a quoted `>`, a named character reference or a combining mark
+  cannot make one implementation read a different page from the others.
 
 ### 2. Direct instruction injection
 Plain-language "ignore previous instructions / new task / do X instead." Handled

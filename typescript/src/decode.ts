@@ -804,7 +804,7 @@ function namedReference(name: string): string | undefined {
   return namedReferences.get(name);
 }
 
-function replaceCharref(ref: string): string {
+function replaceCharref(ref: string, attribute: boolean): string {
   if (ref.startsWith("#")) {
     const body = ref.endsWith(";") ? ref.slice(0, -1) : ref;
     const hex = body[1] === "x" || body[1] === "X";
@@ -820,14 +820,23 @@ function replaceCharref(ref: string): string {
   // Longest matching name, as the standard defines it: "&notit" is "¬it".
   for (let x = ref.length - 1; x > 1; x--) {
     const prefix = namedReference(ref.slice(0, x));
-    if (prefix !== undefined) return prefix + ref.slice(x);
+    if (prefix !== undefined) {
+      // In an attribute value, a name without its semicolon that runs into a
+      // letter, a digit or "=" is left alone: "?a=1&copy=2" keeps its "&copy".
+      if (attribute && /^[=0-9A-Za-z]/.test(ref.slice(x))) return "&" + ref;
+      return prefix + ref.slice(x);
+    }
   }
   return "&" + ref;
 }
 
-function unescapeHtml(text: string): string {
+/**
+ * Decode character references as HTML5 does: Python's `html.unescape`, plus,
+ * with `attribute`, the rule it leaves out for attribute values.
+ */
+export function unescapeHtml(text: string, attribute = false): string {
   if (!text.includes("&")) return text;
-  return text.replace(CHARREF_RE, (_m, ref: string) => replaceCharref(ref));
+  return text.replace(CHARREF_RE, (_m, ref: string) => replaceCharref(ref, attribute));
 }
 
 // --- whole-text transforms -------------------------------------------------

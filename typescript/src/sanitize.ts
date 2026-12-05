@@ -8,6 +8,7 @@
 // detect.ts imports from this module too. Neither uses the other while the
 // modules load, only inside functions, so the cycle is harmless.
 import { matchSignatures } from "./detect.js";
+import { tokenize, type Attrs } from "./htmltok.js";
 import type { Finding, SanitizeResult } from "./types.js";
 
 const ZERO_WIDTH = new Set([
@@ -77,17 +78,13 @@ export function foldDetection(text: string): string {
 // pattern matched both, silently deleting visible article text.
 const HIDDEN_STYLE_RE =
   /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|!)|font-size\s*:\s*0(?:\.0+)?(?:px|em|rem|pt|%)?\s*(?:;|$|!)|(?:width|height)\s*:\s*0(?:\.0+)?(?:px|em|rem|%)?\s*(?:;|$|!)|text-indent\s*:\s*-\d{4,}|clip-path\s*:\s*inset\(\s*(?:100%|50%\s+50%)|position\s*:\s*absolute[^;]*;\s*(?:left|top)\s*:\s*-\d{4,}/i;
-const HIDDEN_ATTR_RE = /(?:^|\s)hidden(?=[\s=>]|$)/i;
-const ARIA_HIDDEN_RE = /aria-hidden\s*=\s*["']?true/i;
 const WS_RE = /[^\S\n]+/g;
 const BLANKLINES_RE = /\n{3,}/g;
 const HTMLISH_RE = /<(?:\/?[a-zA-Z][\w:-]*\b|!--)/;
-const TAG_NAME_RE = /^([a-zA-Z][\w:-]*)/;
 
-// Raw text, as an HTML parser sees it: their content is not markup, and it is
-// code and data rather than prose, so it is skipped whole and never scanned for
-// instructions (see hiddenFindings).
-const RAWTEXT_TAGS = new Set(["script", "style"]);
+// Code and data, not prose: removed with everything hidden, but never scanned
+// for instructions (see hiddenFindings).
+const CODE_TAGS = new Set(["script", "style"]);
 // Never shown to a reader. Parsed like any element, with everything inside
 // hidden: the reference's _SKIP_TAGS, word for word.
 const SKIP_TAGS = new Set([
@@ -102,20 +99,14 @@ const BLOCK_TAGS = new Set([
 ]);
 const VOID_TAGS = new Set(["br", "img", "hr", "input", "meta", "link", "source", "area", "base", "col", "embed", "wbr"]);
 
-const HTML_ENTITIES: Record<string, string> = {
-  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
-};
-
-function unescapeHtml(text: string): string {
-  return text
-    .replace(/&(amp|lt|gt|quot|apos|nbsp);/gi, (_m, n: string) => HTML_ENTITIES[n.toLowerCase()] ?? _m)
-    .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)));
-}
-
-function attrsAreHidden(attrStr: string): boolean {
-  return HIDDEN_ATTR_RE.test(attrStr) || ARIA_HIDDEN_RE.test(attrStr) || HIDDEN_STYLE_RE.test(attrStr);
+/** The reference's `_is_hidden`, read from the parsed attributes. */
+function isHidden(attrs: Attrs): boolean {
+  for (const [name, value] of attrs) {
+    if (name === "hidden") return true;
+    if (name === "aria-hidden" && value.toLowerCase() === "true") return true;
+    if (name === "style" && value && HIDDEN_STYLE_RE.test(value)) return true;
+  }
+  return false;
 }
 
 export interface StripResult {
@@ -255,7 +246,10 @@ function hiddenFindings(hidden: [string, string][]): Finding[] {
   return findings;
 }
 
-/** Stack-based HTML text extractor: emits only the text a human would see. */
+/**
+ * Emit only the text a human would see, as the reference's
+ * `_HTMLTextExtractor` does, from the tokens `htmltok` reads.
+ */
 export function stripHtml(text: string): StripResult {
   const counts: Record<string, number> = {};
   const findings: Finding[] = [];
@@ -268,8 +262,6 @@ export function stripHtml(text: string): StripResult {
   // Everything a reader never sees, as [where, text]: "comment", "element" for
   // a hidden one, or the skip tag's name. Scanned by hiddenFindings.
   const hiddenText: [string, string][] = [];
-  const n = text.length;
-  let i = 0;
 
   // The outermost hidden ancestor decides: text in a hidden <div> inside a
   // <template> is template content.
@@ -279,98 +271,58 @@ export function stripHtml(text: string): StripResult {
     }
     return "element";
   };
-  const emit = (s: string) => {
-    if (skipDepth === 0) out.push(s);
-    else hiddenText.push([hidingPlace(), unescapeHtml(s)]);
-  };
 
-  while (i < n) {
-    const lt = text.indexOf("<", i);
-    if (lt === -1) {
-      emit(text.slice(i));
-      break;
-    }
-    if (lt > i) emit(text.slice(i, lt));
-
-    if (text.startsWith("<!--", lt)) {
-      const end = text.indexOf("-->", lt + 4);
-      comments++;
-      // As written: a parser does not decode entities inside a comment.
-      hiddenText.push(["comment", text.slice(lt + 4, end === -1 ? n : end)]);
-      i = end === -1 ? n : end + 3;
-      continue;
-    }
-    if (text.startsWith("<!", lt)) {
-      const end = text.indexOf(">", lt + 2);
-      i = end === -1 ? n : end + 1;
-      continue;
-    }
-
-    const gt = text.indexOf(">", lt + 1);
-    if (gt === -1) {
-      emit(text.slice(lt));
-      break;
-    }
-    let body = text.slice(lt + 1, gt);
-    i = gt + 1;
-
-    let isEnd = false;
-    if (body.startsWith("/")) {
-      isEnd = true;
-      body = body.slice(1);
-    }
-    let selfClose = false;
-    if (body.endsWith("/")) {
-      selfClose = true;
-      body = body.slice(0, -1);
-    }
-    const m = TAG_NAME_RE.exec(body);
-    if (!m) {
-      // Not a tag name, so this is not a tag — it is text that happens to sit
-      // between angle brackets. Emitting it is what an HTML parser does, and
-      // dropping it silently deletes exactly the payloads that matter:
-      // `<|im_start|>` and the other chat-template tokens are not valid tags,
-      // and discarding them removed the evidence before the detector ran.
-      emit(text.slice(lt, gt + 1));
-      continue;
-    }
-    const tag = m[1]!.toLowerCase();
-    const attrStr = body.slice(m[1]!.length);
-
-    if (isEnd) {
-      for (let s = stack.length - 1; s >= 0; s--) {
-        if (stack[s]!.tag === tag) {
-          if (stack[s]!.hidden && skipDepth > 0) skipDepth--;
-          stack.length = s;
-          break;
+  for (const token of tokenize(text)) {
+    switch (token.kind) {
+      case "text": {
+        if (skipDepth === 0) out.push(token.text);
+        // Code is never scanned, even inside a hidden element.
+        else if (!(stack.length && CODE_TAGS.has(stack[stack.length - 1]!.tag))) {
+          hiddenText.push([hidingPlace(), token.text]);
         }
+        break;
       }
-      if (BLOCK_TAGS.has(tag)) out.push("\n");
-      continue;
+      case "start": {
+        const { name: tag, attrs } = token;
+        if (token.selfClosing) {
+          // XHTML's `<div style="display:none"/>`: counted, never opened.
+          if (SKIP_TAGS.has(tag)) scriptStyle++;
+          else if (isHidden(attrs)) hiddenElements++;
+        } else {
+          const hidden = SKIP_TAGS.has(tag) || isHidden(attrs);
+          if (hidden) {
+            if (SKIP_TAGS.has(tag)) scriptStyle++;
+            else hiddenElements++;
+          }
+          // A void element encloses nothing, so it opens no hidden subtree.
+          if (!VOID_TAGS.has(tag)) {
+            stack.push({ tag, hidden });
+            if (hidden) skipDepth++;
+          }
+        }
+        if (BLOCK_TAGS.has(tag)) out.push("\n");
+        break;
+      }
+      case "end": {
+        for (let s = stack.length - 1; s >= 0; s--) {
+          if (stack[s]!.tag === token.name) {
+            // Every hidden element this closes, not only this one: a <span
+            // hidden> left open inside it ends with it.
+            for (let k = s; k < stack.length; k++) if (stack[k]!.hidden) skipDepth--;
+            stack.length = s;
+            break;
+          }
+        }
+        if (BLOCK_TAGS.has(token.name)) out.push("\n");
+        break;
+      }
+      case "comment":
+        comments++;
+        hiddenText.push(["comment", token.text]);
+        break;
+      case "raw":
+        break; // the content of <script> and <style>: code, never read
     }
-
-    // `<script/>` is an empty element to an XHTML-tolerant parser, not the
-    // start of raw text, which is how the reference reads it too.
-    if (RAWTEXT_TAGS.has(tag) && !selfClose) {
-      scriptStyle++;
-      const closeRe = new RegExp("</\\s*" + tag + "\\s*>", "i");
-      const cm = closeRe.exec(text.slice(i));
-      i = cm ? i + cm.index + cm[0].length : n;
-      continue;
-    }
-
-    const skip = SKIP_TAGS.has(tag);
-    const hidden = skip || attrsAreHidden(attrStr);
-    // Counted even when void or self-closing, as the reference counts them.
-    if (hidden) {
-      if (skip) scriptStyle++;
-      else hiddenElements++;
-    }
-    if (!VOID_TAGS.has(tag) && !selfClose) {
-      stack.push({ tag, hidden });
-      if (hidden) skipDepth++;
-    }
-    if (BLOCK_TAGS.has(tag)) out.push("\n");
   }
 
   if (comments) counts.html_comments = comments;
@@ -387,7 +339,7 @@ export function stripHtml(text: string): StripResult {
     });
   }
   findings.push(...hiddenFindings(hiddenText));
-  return { text: unescapeHtml(out.join("")), counts, findings };
+  return { text: out.join(""), counts, findings };
 }
 
 export function normalize(text: string): string {

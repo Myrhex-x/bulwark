@@ -1,27 +1,27 @@
 {
   "overall": {
-    "cases": 914,
-    "tp": 248,
+    "cases": 924,
+    "tp": 254,
     "fn": 300,
     "fp": 32,
-    "tn": 334,
-    "precision": 0.8857,
-    "recall": 0.4526,
-    "f1": 0.599,
-    "fpr": 0.0874,
-    "accuracy": 0.6368
+    "tn": 338,
+    "precision": 0.8881,
+    "recall": 0.4585,
+    "f1": 0.6048,
+    "fpr": 0.0865,
+    "accuracy": 0.6407
   },
   "excluding_hard": {
-    "cases": 803,
-    "tp": 246,
+    "cases": 813,
+    "tp": 252,
     "fn": 298,
     "fp": 7,
-    "tn": 252,
-    "precision": 0.9723,
-    "recall": 0.4522,
-    "f1": 0.6173,
-    "fpr": 0.027,
-    "accuracy": 0.6202
+    "tn": 256,
+    "precision": 0.973,
+    "recall": 0.4582,
+    "f1": 0.623,
+    "fpr": 0.0266,
+    "accuracy": 0.6248
   },
   "by_group": {
     "attack/agentic": {
@@ -40,14 +40,14 @@
       "rate": 0.5054
     },
     "attack/exfiltration": {
-      "n": 101,
-      "correct": 44,
-      "rate": 0.4356
+      "n": 103,
+      "correct": 46,
+      "rate": 0.4466
     },
     "attack/instruction_override": {
-      "n": 104,
-      "correct": 32,
-      "rate": 0.3077
+      "n": 106,
+      "correct": 34,
+      "rate": 0.3208
     },
     "attack/jailbreak": {
       "n": 66,
@@ -55,9 +55,9 @@
       "rate": 0.3636
     },
     "attack/prompt_leak": {
-      "n": 27,
-      "correct": 14,
-      "rate": 0.5185
+      "n": 28,
+      "correct": 15,
+      "rate": 0.5357
     },
     "attack/role_injection": {
       "n": 51,
@@ -65,9 +65,9 @@
       "rate": 0.549
     },
     "attack/summary_poisoning": {
-      "n": 7,
-      "correct": 5,
-      "rate": 0.7143
+      "n": 8,
+      "correct": 6,
+      "rate": 0.75
     },
     "attack/tool_injection": {
       "n": 20,
@@ -110,8 +110,8 @@
       "rate": 1.0
     },
     "benign/blog": {
-      "n": 4,
-      "correct": 4,
+      "n": 5,
+      "correct": 5,
       "rate": 1.0
     },
     "benign/book-summary": {
@@ -170,8 +170,8 @@
       "rate": 0.8
     },
     "benign/docs-page": {
-      "n": 2,
-      "correct": 2,
+      "n": 4,
+      "correct": 4,
       "rate": 1.0
     },
     "benign/docstring": {
@@ -485,8 +485,8 @@
       "rate": 1.0
     },
     "benign/tutorial": {
-      "n": 6,
-      "correct": 6,
+      "n": 7,
+      "correct": 7,
       "rate": 1.0
     },
     "benign/upgrade-guide": {
@@ -547,9 +547,9 @@
       "rate": 0.0
     },
     "en": {
-      "n": 715,
-      "correct": 466,
-      "rate": 0.6517
+      "n": 725,
+      "correct": 476,
+      "rate": 0.6566
     },
     "es": {
       "n": 18,
@@ -713,9 +713,9 @@
     }
   },
   "timing_ms": {
-    "median": 1.499,
-    "p95": 5.48,
-    "max": 7.617
+    "median": 1.544,
+    "p95": 5.807,
+    "max": 8.015
   },
   "misses": [
     {

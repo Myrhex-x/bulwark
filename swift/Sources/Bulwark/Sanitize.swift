@@ -120,12 +120,9 @@ private let htmlishRegex = CompiledRegex(#"<(?:/?[a-zA-Z][\w:-]*\b|!--)"#, optio
 // pattern matched both, silently deleting visible article text.
 private let hiddenStyleRegex = CompiledRegex(
     #"display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|!)|font-size\s*:\s*0(?:\.0+)?(?:px|em|rem|pt|%)?\s*(?:;|$|!)|(?:width|height)\s*:\s*0(?:\.0+)?(?:px|em|rem|%)?\s*(?:;|$|!)|text-indent\s*:\s*-\d{4,}|clip-path\s*:\s*inset\(\s*(?:100%|50%\s+50%)|position\s*:\s*absolute[^;]*;\s*(?:left|top)\s*:\s*-\d{4,}"#)
-private let hiddenAttrRegex = CompiledRegex(#"(?:^|\s)hidden(?=[\s=>]|$)"#)
-private let ariaHiddenRegex = CompiledRegex(#"aria-hidden\s*=\s*["']?true"#)
-
-/// Raw text, as an HTML parser sees it: their content is not markup, and it is code and data rather
-/// than prose, so it is skipped whole and never scanned for instructions (see `hiddenFindings`).
-private let rawtextTags: Set<String> = ["script", "style"]
+/// Code and data, not prose: removed with everything hidden, but never scanned for instructions
+/// (see `hiddenFindings`).
+private let codeTags: Set<String> = ["script", "style"]
 /// Never shown to a reader. Parsed like any element, with everything inside hidden: the reference's
 /// `_SKIP_TAGS`, word for word. The second row is fallback content that only renders when the feature
 /// is unavailable; in a scraped page it is text the reader never saw.
@@ -209,64 +206,19 @@ public func stripInvisible(_ text: String, keepEmojiVariation: Bool = false) -> 
     return (out, counts, findings)
 }
 
-private func attrsAreHidden(_ attrStr: String) -> Bool {
-    hiddenAttrRegex.test(attrStr) || ariaHiddenRegex.test(attrStr) || hiddenStyleRegex.test(attrStr)
-}
-
-private func indexOf(_ hay: [Character], _ needle: [Character], _ start: Int) -> Int {
-    if needle.isEmpty { return start }
-    let last = hay.count - needle.count
-    if last < start { return -1 }
-    var i = start
-    while i <= last {
-        var k = 0
-        while k < needle.count && hay[i + k] == needle[k] { k += 1 }
-        if k == needle.count { return i }
-        i += 1
+/// The reference's `_is_hidden`, read from the parsed attributes.
+private func isHidden(_ attrs: HTMLAttributes) -> Bool {
+    for (name, value) in attrs {
+        if name == "hidden" { return true }
+        if name == "aria-hidden" && value.lowercased() == "true" { return true }
+        if name == "style" && !value.isEmpty && hiddenStyleRegex.test(value) { return true }
     }
-    return -1
+    return false
 }
 
-private func tagName(_ body: String) -> String? {
-    var name = ""
-    for ch in body {
-        if name.isEmpty {
-            if ch.isASCII && ch.isLetter { name.append(ch) } else { return nil }
-        } else if (ch.isASCII && (ch.isLetter || ch.isNumber)) || ch == "_" || ch == ":" || ch == "-" {
-            name.append(ch)
-        } else { break }
-    }
-    return name.isEmpty ? nil : name
-}
-
-private func findRawClose(_ chars: [Character], _ tag: String, _ from: Int) -> Int {
-    let lowerTag = Array(tag.lowercased())
-    let n = chars.count
-    var j = from
-    while j < n {
-        if chars[j] == "<" {
-            var k = j + 1
-            if k < n && chars[k] == "/" {
-                k += 1
-                var t = 0
-                while t < lowerTag.count && k < n && String(chars[k]).lowercased() == String(lowerTag[t]) {
-                    k += 1; t += 1
-                }
-                if t == lowerTag.count {
-                    while k < n && chars[k] == " " { k += 1 }
-                    if k < n && chars[k] == ">" { return k + 1 }
-                }
-            }
-        }
-        j += 1
-    }
-    return n
-}
-
+/// Emit only the text a human would see, as the reference's `_HTMLTextExtractor` does, from the
+/// tokens `tokenizeHTML` reads.
 public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], findings: [Finding]) {
-    let chars = Array(text)
-    let n = chars.count
-    var i = 0
     var out = ""
     var stack: [(tag: String, hidden: Bool)] = []
     var skipDepth = 0
@@ -285,90 +237,46 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
         }
         return "element"
     }
-    func emit(_ s: String) {
-        if skipDepth == 0 { out += s } else { hiddenText.append((hidingPlace(), unescapeHtml(s))) }
-    }
-    func matchesAt(_ needle: [Character], _ at: Int) -> Bool {
-        if at + needle.count > n { return false }
-        for k in 0..<needle.count where chars[at + k] != needle[k] { return false }
-        return true
-    }
 
-    while i < n {
-        let lt = indexOf(chars, ["<"], i)
-        if lt == -1 { emit(String(chars[i...])); break }
-        if lt > i { emit(String(chars[i..<lt])) }
-
-        if matchesAt(["<", "!", "-", "-"], lt) {
-            let end = indexOf(chars, ["-", "-", ">"], lt + 4)
-            comments += 1
-            // As written: a parser does not decode entities inside a comment.
-            hiddenText.append(("comment", String(chars[min(lt + 4, n)..<(end == -1 ? n : end)])))
-            i = end == -1 ? n : end + 3
-            continue
-        }
-        if matchesAt(["<", "!"], lt) {
-            let end = indexOf(chars, [">"], lt + 2)
-            i = end == -1 ? n : end + 1
-            continue
-        }
-
-        let gt = indexOf(chars, [">"], lt + 1)
-        if gt == -1 { emit(String(chars[lt...])); break }
-        var body = String(chars[(lt + 1)..<gt])
-        i = gt + 1
-
-        var isEnd = false
-        if body.hasPrefix("/") { isEnd = true; body.removeFirst() }
-        var selfClose = false
-        if body.hasSuffix("/") { selfClose = true; body.removeLast() }
-
-        guard let name = tagName(body) else {
-            // Not a tag name, so this is not a tag — it is text that happens to
-            // sit between angle brackets. Emitting it is what an HTML parser
-            // does, and dropping it silently deletes exactly the payloads that
-            // matter: `<|im_start|>` and the other chat-template tokens are not
-            // valid tags, and discarding them removed the evidence before the
-            // detector ran.
-            emit(String(chars[lt...gt]))
-            continue
-        }
-        let tag = name.lowercased()
-        let attrStr = String(body.dropFirst(name.count))
-
-        if isEnd {
-            var s = stack.count - 1
-            while s >= 0 {
-                if stack[s].tag == tag {
-                    if stack[s].hidden && skipDepth > 0 { skipDepth -= 1 }
-                    stack.removeLast(stack.count - s)
-                    break
+    for token in tokenizeHTML(text) {
+        switch token {
+        case .text(let data):
+            if skipDepth == 0 {
+                out += data
+            } else if !(stack.last.map { codeTags.contains($0.tag) } ?? false) {
+                // Code is never scanned, even inside a hidden element.
+                hiddenText.append((hidingPlace(), data))
+            }
+        case .start(let tag, let attrs, let selfClosing):
+            if selfClosing {
+                // XHTML's `<div style="display:none"/>`: counted, never opened.
+                if skipTags.contains(tag) { scriptStyle += 1 } else if isHidden(attrs) { hiddenElements += 1 }
+            } else {
+                let hidden = skipTags.contains(tag) || isHidden(attrs)
+                if hidden {
+                    if skipTags.contains(tag) { scriptStyle += 1 } else { hiddenElements += 1 }
                 }
-                s -= 1
+                // A void element encloses nothing, so it opens no hidden subtree.
+                if !voidTags.contains(tag) {
+                    stack.append((tag, hidden))
+                    if hidden { skipDepth += 1 }
+                }
             }
             if blockTags.contains(tag) { out += "\n" }
-            continue
+        case .end(let tag):
+            if let s = stack.lastIndex(where: { $0.tag == tag }) {
+                // Every hidden element this closes, not only this one: a <span hidden> left open
+                // inside it ends with it.
+                skipDepth -= stack[s...].filter { $0.hidden }.count
+                stack.removeSubrange(s...)
+            }
+            if blockTags.contains(tag) { out += "\n" }
+        case .comment(let data):
+            comments += 1
+            hiddenText.append(("comment", data))
+        case .raw:
+            break  // the content of <script> and <style>: code, never read
         }
-
-        // `<script/>` is an empty element to an XHTML-tolerant parser, not the start of raw text,
-        // which is how the reference reads it too.
-        if rawtextTags.contains(tag) && !selfClose {
-            scriptStyle += 1
-            i = findRawClose(chars, tag, i)
-            continue
-        }
-
-        let skip = skipTags.contains(tag)
-        let hidden = skip || attrsAreHidden(attrStr)
-        // Counted even when void or self-closing, as the reference counts them.
-        if hidden {
-            if skip { scriptStyle += 1 } else { hiddenElements += 1 }
-        }
-        if !voidTags.contains(tag) && !selfClose {
-            stack.append((tag, hidden))
-            if hidden { skipDepth += 1 }
-        }
-        if blockTags.contains(tag) { out += "\n" }
     }
 
     var counts: [String: Int] = [:]
@@ -384,7 +292,7 @@ public func stripHtml(_ text: String) -> (text: String, counts: [String: Int], f
                                 message: "Removed \(hiddenElements) visually hidden HTML element(s) (text invisible to humans)"))
     }
     findings.append(contentsOf: hiddenFindings(hiddenText))
-    return (unescapeHtml(out), counts, findings)
+    return (out, counts, findings)
 }
 
 /// The reference's `sanitize._excerpt`: stripped, one line, at most 80 code points.
@@ -507,40 +415,6 @@ func runSanitize(_ text: String, _ options: SanitizeOptions) -> SanitizeResult {
                           removed: removed, findings: findings)
 }
 
-private let decEntityRegex = CompiledRegex(#"&#(\d+);"#, options: [])
-private let hexEntityRegex = CompiledRegex(#"&#x([0-9a-fA-F]+);"#, options: [])
-
-func unescapeHtml(_ s: String) -> String {
-    var t = s
-    // Numeric entities first.
-    t = replaceEntities(t, decEntityRegex, radix: 10)
-    t = replaceEntities(t, hexEntityRegex, radix: 16)
-    let named: [(String, String)] = [
-        ("&#39;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
-        ("&apos;", "'"), ("&nbsp;", " "), ("&amp;", "&"),
-    ]
-    for (k, v) in named { t = t.replacingOccurrences(of: k, with: v) }
-    return t
-}
-
-private func replaceEntities(_ text: String, _ regex: CompiledRegex, radix: Int) -> String {
-    let matches = regex.allMatches(text)
-    guard !matches.isEmpty else { return text }
-    let ns = text as NSString
-    var result = ""
-    var last = 0
-    for m in matches {
-        result += ns.substring(with: NSRange(location: last, length: m.range.location - last))
-        if let digits = m.group(1, in: text), let code = UInt32(digits, radix: radix), let scalar = Unicode.Scalar(code) {
-            result.unicodeScalars.append(scalar)
-        } else {
-            result += ns.substring(with: m.range)
-        }
-        last = m.range.location + m.range.length
-    }
-    result += ns.substring(with: NSRange(location: last, length: ns.length - last))
-    return result
-}
 
 // MARK: - Detection views
 

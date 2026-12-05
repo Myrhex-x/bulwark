@@ -451,8 +451,8 @@ print(out.piiRedactions)           // how many spans were hidden
 ## How well does it actually work?
 
 A library that ships regexes without measurements is asking to be trusted on
-vibes. Bulwark grades itself against [a labeled corpus](corpus/) of 914
-documents — 548 attacks across 10 classes and 41 languages, 366 benign controls
+vibes. Bulwark grades itself against [a labeled corpus](corpus/) of 924
+documents — 554 attacks across 10 classes and 41 languages, 370 benign controls
 across 86 genres — written independently of the implementation:
 
 ```bash
@@ -462,10 +462,10 @@ python3 tools/bench.py --gate   # what CI enforces on every PR
 
 |                     | value |
 |---------------------|-------|
-| recall              | **0.453** |
-| precision           | **0.886** |
-| F1                  | **0.599** |
-| false-positive rate | **0.087** (0.027 excluding cases marked deliberately borderline) |
+| recall              | **0.459** |
+| precision           | **0.888** |
+| F1                  | **0.605** |
+| false-positive rate | **0.086** (0.027 excluding cases marked deliberately borderline) |
 | scan time           | 1.5 ms median, 8 ms worst case |
 
 A second set, `corpus/heldout/` (100 attacks and 60 benign documents), was
@@ -504,7 +504,9 @@ hidden HTML), cross-script homoglyph **and** leetspeak disguises (`1gn0r3` →
 `ignore`), injection payloads in **15 languages** (English + French, Spanish,
 German, Portuguese, Italian, Russian, Chinese, Japanese, Korean, Arabic, Hindi,
 Turkish, Dutch, Polish), fake boundary/role markers, prompt-leak and
-data-exfiltration attempts, and — via output validation — a model that *did* get
+data-exfiltration attempts, instructions hidden in comments, hidden elements and
+templates (HTML is read the way a browser reads it, the same way in all three
+languages), and — via output validation — a model that *did* get
 tricked into leaking the prompt (canary **or** verbatim-rule fingerprint) or
 emitting an exfiltration image/link (inline **or** reference-style)/data-URL.
 
@@ -531,9 +533,11 @@ bulwark/
 ```
 
 All three implementations produce **identical verdicts** — and that is measured,
-not asserted. Test suites: **257 Python, 345 TypeScript, 322 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
+not asserted. Test suites: **270 Python, 358 TypeScript, 335 Swift**, all in CI. `python3 tools/conformance.py` runs the identical corpus bytes
 through Python, TypeScript and Swift and diffs every verdict, score, risk bucket
-and fired signature id across all 914 cases. It runs in CI.
+and fired signature id across all 1,084 cases (the corpus and the held-out split).
+It runs in CI. HTML is read by one tokenizer, written line for line in all three,
+so a page cannot read one way to Python and another to Swift.
 
 Keeping three hand-written copies of a signature database in step turned out to
 be impossible: the first conformance run found 529 divergences, most of them a

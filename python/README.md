@@ -9,7 +9,8 @@ detect, spotlight, harden, validate and ground. The content gets summarized,
 and the attack inside it doesn't.
 
 Zero dependencies. The same library exists in TypeScript and Swift, and all
-three give identical verdicts on every case of a 914-document test corpus.
+three give identical verdicts on every case of a 924-document test corpus
+and its 160-case held-out split.
 Full docs, threat model, and architecture: https://github.com/Myrhex-x/bulwark
 
 ## Install

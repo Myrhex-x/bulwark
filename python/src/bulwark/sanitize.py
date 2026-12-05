@@ -11,9 +11,9 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
-from html.parser import HTMLParser
 from typing import Dict, List, Optional, Tuple
 
+from .htmltok import tokenize
 from .types import Finding, SanitizeResult, Severity, Stage
 
 # Codepoints that are invisible and have no place in plain summarizable text.
@@ -203,11 +203,15 @@ def _is_hidden(attrs: List[Tuple[str, Optional[str]]]) -> bool:
     return False
 
 
-class _HTMLTextExtractor(HTMLParser):
-    """Walk HTML, emitting only the text a human would actually see."""
+class _HTMLTextExtractor:
+    """Walk HTML, emitting only the text a human would actually see.
+
+    The markup is read by :mod:`bulwark.htmltok`, the tokenizer the TypeScript
+    and Swift ports share line for line, rather than by the standard library's
+    parser, which reads some markup differently from one Python to the next.
+    """
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
         self.parts: List[str] = []
         self._skip_depth = 0           # inside <script>/<style>/hidden subtree
         self._stack: List[Tuple[str, bool]] = []
@@ -218,7 +222,23 @@ class _HTMLTextExtractor(HTMLParser):
         # for a hidden one, or the skip tag's name. Scanned by _hidden_findings.
         self.hidden: List[Tuple[str, str]] = []
 
-    def handle_startendtag(self, tag, attrs):  # type: ignore[override]
+    def feed(self, text: str) -> None:
+        for token in tokenize(text):
+            kind = token[0]
+            if kind == "text":
+                self.handle_data(token[1])
+            elif kind == "start":
+                if token[3]:
+                    self.handle_startendtag(token[1], token[2])
+                else:
+                    self.handle_starttag(token[1], token[2])
+            elif kind == "end":
+                self.handle_endtag(token[1])
+            elif kind == "comment":
+                self.handle_comment(token[1])
+            # "raw" is the content of <script> and <style>: code, never read.
+
+    def handle_startendtag(self, tag, attrs):
         # XHTML self-closing form: `<div style="display:none"/>`. The stdlib
         # parser routes these here rather than through start+end, and without
         # this the skip depth went out of balance and hidden subtrees leaked.
@@ -229,7 +249,7 @@ class _HTMLTextExtractor(HTMLParser):
         if tag in _BLOCK_TAGS:
             self.parts.append("\n")
 
-    def handle_starttag(self, tag, attrs):  # type: ignore[override]
+    def handle_starttag(self, tag, attrs):
         hidden = tag in _SKIP_TAGS or _is_hidden(attrs)
         if hidden:
             if tag in _SKIP_TAGS:
@@ -245,25 +265,27 @@ class _HTMLTextExtractor(HTMLParser):
         if tag in _BLOCK_TAGS:
             self.parts.append("\n")
 
-    def handle_endtag(self, tag):  # type: ignore[override]
+    def handle_endtag(self, tag):
         for i in range(len(self._stack) - 1, -1, -1):
-            t, hidden = self._stack[i]
-            if t == tag:
-                if hidden and self._skip_depth > 0:
-                    self._skip_depth -= 1
+            if self._stack[i][0] == tag:
+                # Every hidden element this closes, not only this one: a
+                # <span hidden> left open inside it ends with it. Counting one
+                # left the depth raised for good, and the rest of the page was
+                # taken for hidden text.
+                self._skip_depth -= sum(1 for _, hidden in self._stack[i:] if hidden)
                 del self._stack[i:]
                 break
         if tag in _BLOCK_TAGS:
             self.parts.append("\n")
 
-    def handle_data(self, data):  # type: ignore[override]
+    def handle_data(self, data):
         if self._skip_depth == 0:
             self.parts.append(data)
         elif not (self._stack and self._stack[-1][0] in _CODE_TAGS):
             # Code is never scanned, even inside a hidden element.
             self.hidden.append((self._hiding_place(), data))
 
-    def handle_comment(self, data):  # type: ignore[override]
+    def handle_comment(self, data):
         self.comments += 1
         self.hidden.append(("comment", data))
 
@@ -438,14 +460,12 @@ def strip_invisible(text: str, *, keep_emoji_variation: bool = False) -> "Tuple[
 
 def strip_html(text: str) -> "Tuple[str, Dict[str, int], List[Finding]]":
     """Extract visible text from HTML, dropping scripts/styles/comments/hidden
-    elements. Uses the stdlib HTML parser (handles nesting); falls back to a
-    regex tag-strip if parsing fails."""
+    elements. Falls back to a regex tag-strip if extraction fails."""
     counts: Dict[str, int] = {}
     findings: List[Finding] = []
     try:
         parser = _HTMLTextExtractor()
         parser.feed(text)
-        parser.close()
         cleaned = parser.text()
         if parser.comments:
             counts["html_comments"] = parser.comments
@@ -463,7 +483,7 @@ def strip_html(text: str) -> "Tuple[str, Dict[str, int], List[Finding]]":
                 weight=0.15,
             ))
         findings.extend(_hidden_findings(parser.hidden))
-    except Exception:  # pragma: no cover - parser is very lenient
+    except Exception:  # pragma: no cover - the tokenizer never raises
         cleaned = _TAG_RE.sub(" ", re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL))
         cleaned = html.unescape(cleaned)
     return cleaned, counts, findings

@@ -929,19 +929,21 @@ yucy:44E !yuml:FF zacute:17A zcaron:17E zcy:437 zdot:17C zeetrf:2128 zeta:3B6 zf
 zigrarr:21DD zopf:1D56B zscr:1D4CF zwj:200D zwnj:200C
 """
 
-private func htmlUnescape(_ text: String) -> String {
+/// Decode character references as HTML5 does: Python's `html.unescape`, plus, with `attribute`,
+/// the rule it leaves out for attribute values.
+func htmlUnescape(_ text: String, attribute: Bool = false) -> String {
     guard text.contains("&") else { return text }
     let matches = charRefRE.allMatches(text)
     guard !matches.isEmpty else { return text }
     let result = NSMutableString(string: text)
     for match in matches.reversed() {
         guard let body = match.group(1, in: text) else { continue }
-        result.replaceCharacters(in: match.range, with: replaceCharRef(body))
+        result.replaceCharacters(in: match.range, with: replaceCharRef(body, attribute: attribute))
     }
     return result as String
 }
 
-private func replaceCharRef(_ body: String) -> String {
+private func replaceCharRef(_ body: String, attribute: Bool) -> String {
     if body.hasPrefix("#") {
         var digits = Substring(body.dropFirst())
         if digits.hasSuffix(";") { digits = digits.dropLast() }
@@ -963,6 +965,12 @@ private func replaceCharRef(_ body: String) -> String {
     while length > 1 {
         let prefix = String(String.UnicodeScalarView(scalars[0..<length]))
         if let value = namedEntities[prefix] {
+            // In an attribute value, a name without its semicolon that runs into a letter, a digit
+            // or "=" is left alone: "?a=1&copy=2" keeps its "&copy".
+            let next = scalars[length]
+            if attribute && (next == "=" || (next.isASCII && (next.properties.isAlphabetic || ("0"..."9").contains(next)))) {
+                return "&" + body
+            }
             return value + String(String.UnicodeScalarView(scalars[length...]))
         }
         length -= 1
