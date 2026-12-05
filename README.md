@@ -474,6 +474,17 @@ reports it as numbers only. On it: recall **0.530**, precision **0.883**,
 false-positive rate **0.117**. When a change moves the main corpus, that number
 is how to tell an improvement from memorizing it.
 
+Both of those were written by the same hand as the signatures, which flatters
+them. The outside check is
+[deepset/prompt-injections](https://huggingface.co/datasets/deepset/prompt-injections),
+662 short texts in English and German that nobody here wrote.
+`python3 tools/external_bench.py` fetches it when run (it is not copied into
+this repository, and nothing is tuned against it). On it: recall **0.167**,
+precision **1.000**, false-positive rate **0.000**. Its texts are prompts typed
+straight at a chatbot, about a third of them in German, rather than documents a
+model is asked to read, so read that recall as a floor, not as the corpus
+number.
+
 Read recall as *"share of hard, realistic attacks caught"*. The corpus is
 adversarially weighted on purpose — it is stacked with the payloads most likely
 to evade a regex-based detector, because those are the ones worth knowing about.

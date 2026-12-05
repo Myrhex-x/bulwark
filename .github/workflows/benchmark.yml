@@ -41,6 +41,16 @@ jobs:
       - name: Held-out regression gate
         run: python3 tools/bench.py --heldout --gate
 
+      # The outside check: a public dataset other people wrote, fetched when
+      # run. Numbers only, never a gate: the data lives on someone else's
+      # server, and nothing here is tuned against it.
+      - name: Outside dataset (numbers only)
+        continue-on-error: true
+        run: |
+          python3 tools/external_bench.py > external.txt
+          cat external.txt
+          { echo '### Outside dataset'; echo '```'; cat external.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Summary for the PR page
         if: always()
         run: |

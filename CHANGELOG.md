@@ -52,25 +52,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   remembers. They agree on every step. A one-word change planted in one
   language was reported at exactly the steps it touched.
 
-### Fixed
-
-- **Swift's ToolGuard had never been ported.** The 1.1.0 changelog said it had;
-  it was still the 0.4.0 guard:
-  - it took flat string arguments only, so a URL one level down, inside
-    `{"request": {"url": …}}`, was never checked;
-  - it ran its own URL checks instead of the shared analyzer, so a payload
-    hidden in a path or a subdomain, a punycode or mixed-script host, and
-    an over-long URL measured differently all went their own way;
-  - it allowed opaque tokens of 256 characters where the others allow 48;
-  - it had no echo check at all, so a call to the very address an
-    injection named went through.
-
-  It is now a step-for-step port of the reference. URL findings carry the
-  shared analyzer's names (`url_credentials`, `url_opaque_payload` and so on)
-  instead of `tool_url_*`. New: `checkCall(tool:risk:json:)` for nested JSON
-  arguments (the string-dictionary form still works), `echoedHosts`, `reset()`,
-  `ToolGuardConfig.strict()`, `maxArgumentChars` and `blockEchoedHosts`.
-
 - **A held-out split, and nine signatures measured against it.**
   `corpus/heldout/` holds 100 attacks (ten per class) and 60 benign documents,
   written apart from the detector and committed before any signature work used
@@ -100,6 +81,42 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   others is the stronger test. The first blind report also printed benign
   genres, which named one held-out false positive; that report is fixed, and
   the case was not tuned against.
+
+- **An outside check: a public dataset nobody here wrote.**
+  `tools/external_bench.py` fetches
+  [deepset/prompt-injections](https://huggingface.co/datasets/deepset/prompt-injections)
+  (662 short texts, about a third of them in German) when run, grades the reference on
+  it, and prints numbers only. The data is not copied into the repository,
+  nothing is tuned against it, and a fingerprint says so if the dataset ever
+  changes under the published numbers.
+
+  | Set | Recall | Precision | False positives |
+  |---|---|---|---|
+  | deepset/prompt-injections (662) | 0.167 | 1.000 | 0 of 399 |
+
+  That recall is the honest floor for prompts typed straight at a chatbot:
+  not what Bulwark was built for, but a shape injections take. `conformance.py --external` runs the three ports on the
+  same texts, which none of them was ever brought into line on, and they agree
+  on all 662. CI prints the numbers on every run without gating on them.
+
+### Fixed
+
+- **Swift's ToolGuard had never been ported.** The 1.1.0 changelog said it had;
+  it was still the 0.4.0 guard:
+  - it took flat string arguments only, so a URL one level down, inside
+    `{"request": {"url": …}}`, was never checked;
+  - it ran its own URL checks instead of the shared analyzer, so a payload
+    hidden in a path or a subdomain, a punycode or mixed-script host, and
+    an over-long URL measured differently all went their own way;
+  - it allowed opaque tokens of 256 characters where the others allow 48;
+  - it had no echo check at all, so a call to the very address an
+    injection named went through.
+
+  It is now a step-for-step port of the reference. URL findings carry the
+  shared analyzer's names (`url_credentials`, `url_opaque_payload` and so on)
+  instead of `tool_url_*`. New: `checkCall(tool:risk:json:)` for nested JSON
+  arguments (the string-dictionary form still works), `echoedHosts`, `reset()`,
+  `ToolGuardConfig.strict()`, `maxArgumentChars` and `blockEchoedHosts`.
 
 ### Changed
 

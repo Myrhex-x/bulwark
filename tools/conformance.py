@@ -11,6 +11,7 @@ verdicts. Any divergence is a bug in at least one of them.
     python3 tools/conformance.py                 # all available languages
     python3 tools/conformance.py --only py,ts    # skip a slow toolchain
     python3 tools/conformance.py --json
+    python3 tools/conformance.py --external      # also the outside dataset
 """
 
 from __future__ import annotations
@@ -160,12 +161,22 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--allow-missing", action="store_true",
                     help="skip languages whose toolchain is unavailable instead of failing")
+    ap.add_argument("--external", action="store_true",
+                    help="also compare the outside dataset tools/external_bench.py fetches")
     args = ap.parse_args()
 
     # The held-out split too: three languages must agree on it as much as on
     # the shards, and comparing verdicts names no case to anyone tuning.
     cases = corpus_mod.load() + corpus_mod.load(corpus_mod.HELDOUT_DIR)
     corpus_mod.export_jsonl(cases, MERGED)
+    # Text nobody here wrote is the best test of three hand-written ports: the
+    # corpus was read while they were brought into line, these 662 were not.
+    if args.external:
+        import external_bench
+        with MERGED.open("a", encoding="utf-8") as fh:
+            for i, row in enumerate(external_bench.fetch()):
+                fh.write(json.dumps({"id": f"ext-{row['split']}-{i:03d}", "text": row["text"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
 
     wanted = [k.strip() for k in args.only.split(",") if k.strip()]
     results: Dict[str, Dict[str, dict]] = {}
