@@ -7,7 +7,15 @@ on:
 
 jobs:
   test:
-    runs-on: macos-14
+    # Both ends of the range. The package supports macOS 12, and Foundation's
+    # behaviour moves between releases: on macOS 14 (Swift 5.10), a
+    # case-insensitive regex search through String.range(of:options:) did not
+    # match "HTTPS://", which only the old runner caught.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Swift version

@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Swift on macOS 14 took an upper-case scheme for the host.** `extractHosts`
+  stripped `https://` with `String.range(of:options:)`, and on macOS 14 that
+  case-insensitive regex search did not match `HTTPS://`. So
+  "HTTPS://drop.evil.sh/x" reported a host of `https`, and since grounding
+  accepts a host that occurs anywhere in the source text, a model's link to an
+  attacker's host passed whenever the source contained an ordinary `https://`
+  link. Only hosts under the 23 top-level domains the bare-domain pattern knows
+  (`.com`, `.io` and so on) were still caught. It now uses the same regex
+  engine as the URL match. A regression test pins it in all three languages.
+- **The conformance job could not run in CI.** `tsx`, which runs the TypeScript
+  driver, was never a dependency: `npx` found a cached copy on developer
+  machines and nothing on a clean runner. It is now a dev dependency.
+
+### Changed
+
+- CI now compares **all three** languages on the full corpus (it compared
+  Python and TypeScript only), on macOS 14 and on the latest macOS, and Swift's
+  own tests run on both. The old runner is the one that caught the bug above.
+- TypeScript dev dependencies refreshed within their ranges (vitest 4.1.12,
+  vite 8.4.1, postcss 8.5.34). `npm audit` reports nothing.
+
 ## [1.1.0] —
 
 Parity. 1.0.0 shipped its new detection layers in Python only and said so; this
