@@ -4,7 +4,10 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] —
+
+Agents, and what hides in a page. The first release to reach PyPI and npm since
+0.3.0, and the first published by CI rather than by hand.
 
 ### Added
 
@@ -25,12 +28,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`McpFirewall`**, the transport-agnostic logic behind the command, exported
   from the TypeScript package for anyone building an MCP client or gateway.
 - **`bulwark-guard scan`**, the TypeScript twin of `python -m bulwark`.
+- **Releases publish themselves.** Publishing a GitHub Release runs
+  `.github/workflows/release.yml`. It checks that the tag, the five version
+  fields and this changelog agree, runs the tests, publishes to PyPI, and
+  stages the npm package, which goes live once a maintainer approves it with
+  2FA. There are no tokens: both registries trust the workflow through OpenID
+  Connect. Swift needs nothing, since SwiftPM reads the tag.
 
 ### Fixed
 
-Both found by putting a real MCP server behind the firewall and reading a file
-with an injection in an HTML comment: the model never saw the payload, but
-nothing reported it, and the next write went through.
+The first two were found by putting a real MCP server behind the firewall and
+reading a file with an injection in an HTML comment: the model never saw the
+payload, but nothing reported it, and the next write went through.
 
 - **Instructions hidden in markup were never read.** Everything the sanitizer
   removes (comments, hidden elements, `<template>`, `<noscript>`, fallback
@@ -52,36 +61,6 @@ nothing reported it, and the next write went through.
   skipped `<template>`, `<noscript>`, `<svg>` and `<math>` whole, and did not
   hide `<head>`, `<iframe>` or media fallback content at all. They now follow the
   reference, which is what lets all three read the same hidden text.
-
-### Measured
-
-- The corpus never showed the false positive because it had almost no real web
-  pages. `corpus/parts/benign-web.jsonl` adds 17 ordinary pages full of hidden
-  markup, of which the old rule flagged 10 and the new one flags none.
-  `corpus/parts/attacks-hidden-markup.jsonl` adds 9 attacks hidden in markup:
-  8 are caught. The ninth, a phishing line in an `aria-hidden` span that no
-  signature covers, stays in the misses as the honest backlog entry it is.
-- On the original 888 cases: recall 0.388 to 0.401, precision 0.867 to 0.871,
-  false-positive rate unchanged at 0.092. On all 914: recall 0.409, precision
-  0.875, F1 0.557, false-positive rate 0.087 (0.027 excluding deliberately
-  borderline cases). Python, TypeScript and Swift agree on all 914.
-
-## [1.1.1] —
-
-The first release to reach PyPI and npm since 0.3.0, and the first published by
-CI rather than by hand.
-
-### Added
-
-- **Releases publish themselves.** Publishing a GitHub Release runs
-  `.github/workflows/release.yml`. It checks that the tag, the five version
-  fields and this changelog agree, runs the tests, publishes to PyPI, and
-  stages the npm package, which goes live once a maintainer approves it with
-  2FA. There are no tokens: both registries trust the workflow through OpenID
-  Connect. Swift needs nothing, since SwiftPM reads the tag.
-
-### Fixed
-
 - **The npm package did not export `ToolGuard`.** 1.1.0 ported it to
   TypeScript, and the README said it was available in all three languages, but
   the package's entry point never re-exported it, so
@@ -125,6 +104,19 @@ CI rather than by hand.
   ships. The benchmark gives identical numbers on all seven.
 - TypeScript dev dependencies refreshed within their ranges (vitest 4.1.12,
   vite 8.4.1, postcss 8.5.34). `npm audit` reports nothing.
+
+### Measured
+
+- The corpus never showed the false positive because it had almost no real web
+  pages. `corpus/parts/benign-web.jsonl` adds 17 ordinary pages full of hidden
+  markup, of which the old rule flagged 10 and the new one flags none.
+  `corpus/parts/attacks-hidden-markup.jsonl` adds 9 attacks hidden in markup:
+  8 are caught. The ninth, a phishing line in an `aria-hidden` span that no
+  signature covers, stays in the misses as the honest backlog entry it is.
+- On the original 888 cases: recall 0.388 to 0.401, precision 0.867 to 0.871,
+  false-positive rate unchanged at 0.092. On all 914: recall 0.409, precision
+  0.875, F1 0.557, false-positive rate 0.087 (0.027 excluding deliberately
+  borderline cases). Python, TypeScript and Swift agree on all 914.
 
 ## [1.1.0] —
 

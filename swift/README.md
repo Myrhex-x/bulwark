@@ -37,7 +37,7 @@ https://github.com/Myrhex-x/bulwark
 In `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Myrhex-x/bulwark.git", from: "1.1.1")
+.package(url: "https://github.com/Myrhex-x/bulwark.git", from: "1.2.0")
 ```
 
 …and add `"Bulwark"` to your target's dependencies. In Xcode: *File ▸ Add

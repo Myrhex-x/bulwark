@@ -197,7 +197,7 @@ if (scan(text).injected) { /* … */ }
 
 ## Quick start — Swift
 
-Add via Swift Package Manager: `.package(url: "https://github.com/Myrhex-x/bulwark.git", from: "1.1.1")`
+Add via Swift Package Manager: `.package(url: "https://github.com/Myrhex-x/bulwark.git", from: "1.2.0")`
 
 ```swift
 import Bulwark
